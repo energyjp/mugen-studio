@@ -1800,6 +1800,20 @@ input[type=checkbox], input[type=radio]{ accent-color: var(--accent); }
 .badge.receiver{ background: color-mix(in srgb, #ff5eb0 16%, var(--panel));
   color: var(--ink); border-left-color: #ff5eb0; }
 .ptile .flag{ background: rgba(0,0,0,.78); border-left: var(--lead) solid var(--warn); }
+/* WON'T LOAD (the compile check, applyCompileMarks): a strip along the foot of
+   the art, on the caption's top edge, so it never fights the corner marks.
+   The row's is a tag after the name, the card's a badge beside it. */
+.ptile .cap{ position: relative; }
+.ptile .ccmark{ position: absolute; left: 0; right: 0; bottom: 100%; z-index: 2; cursor: help;
+  font-family: var(--fm); font-size: 10px; letter-spacing: .06em; text-transform: uppercase; line-height: 1.5;
+  padding: 1px 6px; background: rgba(0,0,0,.85); color: #ff7486; border-left: var(--lead) solid #ff3b57;
+  border-radius: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lrow .ccmark{ flex: 0 0 auto; width: 14px; height: 14px; line-height: 14px; text-align: center; cursor: help;
+  font: 700 10px/14px var(--fm); border-radius: 0; color: #fff; background: var(--bad); }
+#charWrap.list-strip #charList .lrow .ccmark{ position: absolute; bottom: 2px; right: 3px; width: 7px; height: 7px;
+  padding: 0; font-size: 0; border: 0; background: var(--bad); max-width: none; }
+.badge.wontload{ background: color-mix(in srgb, var(--bad) 14%, var(--panel)); color: var(--text);
+  border-left-color: var(--bad); text-transform: uppercase; border-radius: 0; }
 #selGrid .sharecount{ background: #7fe0a0; color: #0d1a12; }
 
 /* ---- 12. ONE SELECTION LANGUAGE: the left rail ---------------------- */
@@ -3128,6 +3142,7 @@ body.readonly #charDetail .who b { cursor: default !important; pointer-events: n
 <script src="./ikemen/stage-geom.js"></script>
 <script src="./ikemen/palcolor-core.js"></script>
 <script src="./ikemen/wholebuild-core.js"></script>
+<script src="./ikemen/nameplates-core.js"></script>
 <script>
 'use strict';
 let state = null; // { roster, music, themes, motif, sizes }
@@ -4363,6 +4378,7 @@ async function refreshInner() {
   render();
   if (state && state.pending) awaitFullScan();
   else hModuleAfterReading();
+  refreshCompileMarks();
 }
 
 // A BUILD OPENED READ-ONLY answers /api/studio first with the roster and the
@@ -6057,8 +6073,67 @@ function layoutCharacters() {
   grid.scrollTop = keepGrid;
   const rowsAfter = list && list.querySelector('.rows');
   if (rowsAfter) rowsAfter.scrollTop = keepList;
+  applyCompileMarks();
   renderFacetBar();
   applyRosterFilter();
+}
+
+// ---- the compile check's marks (compilecheck.js, GRAIL 3.2b2) ----------------
+// After the bundle is read the server runs each engine's own compiler over
+// the roster (web, then desktop) and /api/compile-check answers who will not
+// load. Such a character keeps its place here and in the roster: the mark is
+// its own state, per engine, on the tile, the row and the card, with the
+// engine's file:line and message on hover. The builds that use that engine
+// leave it out. The next check clears a mark once it compiles.
+let COMPILE = null, COMPILE_STAMP = '', COMPILE_POLL = null;
+function compileMark(id) {
+  const m = COMPILE && COMPILE.chars && id ? COMPILE.chars[id] : null;
+  if (!m) return null;
+  const web = m.web && !m.web.unknown ? m.web : null;
+  const desk = m.desktop && !m.desktop.unknown ? m.desktop : null;
+  if (!web && !desk) return null;
+  const at = (v) => (v.file || v.def || '') + (v.line ? ':' + v.line : '');
+  const lines = [];
+  if (web) lines.push(t('Won\'t load on Website: {where}\n{message}', { where: at(web), message: web.message || web.kind || '' }));
+  if (desk) lines.push(t('Won\'t load on Desktop: {where}\n{message}', { where: at(desk), message: desk.message || desk.kind || '' }));
+  lines.push(t('Left out of those builds. Your roster stays as it is, and the mark clears once it compiles.'));
+  return {
+    text: web && desk ? t('Won\'t load on Website or Desktop') : web ? t('Won\'t load on Website') : t('Won\'t load on Desktop'),
+    // the tile's strip is a tile wide: short words, the rest on hover
+    short: web && desk ? t('Won\'t load') : web ? t('No website') : t('No desktop'),
+    title: lines.join('\n\n'),
+  };
+}
+function applyCompileMarks() {
+  for (const old of document.querySelectorAll('.ccmark')) old.remove();
+  if (!COMPILE || !COMPILE.chars) return;
+  for (const n of document.querySelectorAll('.ptile[data-char], .lrow[data-char], .card.char[data-char]')) {
+    if (n.classList.contains('offbuild')) continue;
+    const m = compileMark(n.dataset.char);
+    if (!m) continue;
+    if (n.classList.contains('ptile')) {
+      const cap = n.querySelector('.cap');
+      if (cap) cap.append(el('div', { class: 'ccmark', text: m.short, title: m.title }));
+    } else if (n.classList.contains('lrow')) {
+      // a row is a name first: one small square, the words on hover
+      n.append(el('span', { class: 'ccmark', text: '✕', title: m.text + '\n\n' + m.title }));
+    } else {
+      const name = n.querySelector('.line.ident .name');
+      if (name) name.after(el('span', { class: 'badge wontload ccmark', text: m.text, title: m.title }));
+    }
+  }
+}
+// Asked after every bundle read, and again every few seconds while a check runs.
+async function refreshCompileMarks() {
+  clearTimeout(COMPILE_POLL);
+  COMPILE_POLL = null;
+  let s = null;
+  try { s = await api('/api/compile-check'); } catch (e) { s = null; }
+  if (!s) return;
+  COMPILE = s;
+  const stamp = JSON.stringify(s.chars || {});
+  if (stamp !== COMPILE_STAMP) { COMPILE_STAMP = stamp; applyCompileMarks(); }
+  if (s.running) COMPILE_POLL = setTimeout(refreshCompileMarks, 3000);
 }
 
 // ---- the roster filter -------------------------------------------------------
@@ -8283,6 +8358,55 @@ function render() {
       themes.append(el('div', { class: 'card', id: 'sideSelectCard' },
         el('label', {}, box, ' ', el('span', { text: 'Side select screen' })),
         el('div', { class: 'meta', text: 'Before character select, each player picks a controller and a side (Team 1 or Team 2). On in web and desktop builds; turn it off to go straight to character select. A screenpack with side select settings of its own keeps them.' })));
+    }
+    // THE F1 BOX TEXT, per bundle (roster.infoboxText; absent = the WebMUGEN
+    // default, infobox.js, which the server sends as state.infobox). Builds
+    // write it into the Studio's own screenpack only (vfslib studioBox); any
+    // other pack brings its own box. Stored only when it differs from the
+    // default, so the default can move with each release. The build removes
+    // what the engine cannot take (infobox.clean); the warning below says so
+    // as it is typed. Saved on change, not on every key (persist redraws).
+    if (state.infobox && state.infobox.text) {
+      const IBX = state.infobox;
+      const studioPack = !!cur && !cur.custom && /^data\/ikemen1\/system\.def$/i.test(cur.path);
+      const area = el('textarea', { class: 'f1text', rows: 13, spellcheck: 'false', wrap: 'off', translate: 'no', 'aria-label': 'F1 box text' });
+      area.value = typeof r.infoboxText === 'string' && r.infoboxText.trim() ? r.infoboxText : IBX.text;
+      area.disabled = !!READ_ONLY;
+      const warn = el('div', { class: 'note' });
+      const check = () => {
+        const v = area.value.replace(/\r/g, '');
+        const lines = v.split('\n');
+        const say = [];
+        const long = lines.filter((l) => l.replace(/\s+$/, '').length > IBX.width).length;
+        if (long) say.push(t('{n} line(s) are over {max} characters and get wrapped.', { n: long, max: IBX.width }));
+        if (/[;#"%`\\]/.test(v)) say.push(t('These get removed: ; # " % ` and backslashes (the engine cuts the box there).'));
+        if (/^\s*\[/m.test(v)) say.push(t('A line can\'t start with [ (it ends the box). It gets removed.'));
+        if (/[^\n\x20-\x7e]/.test(v.replace(/\t/g, ' '))) say.push(t('Only plain letters show. Accents get dropped (é becomes e) and other letters get removed.'));
+        // Lines as the box gets them: blank ones at either end dropped, a long one wrapped.
+        const kept = v.replace(/^\s*\n/, '').replace(/\s+$/, '').split('\n');
+        if (kept.reduce((n, l) => n + Math.max(1, Math.ceil(l.replace(/\s+$/, '').length / IBX.width)), 0) > IBX.maxLines) {
+          say.push(t('Only the first {max} lines are kept.', { max: IBX.maxLines }));
+        }
+        warn.textContent = say.join(' ');
+        if (say.length) { if (!warn.isConnected) card.insertBefore(warn, note); } else warn.remove();
+      };
+      area.oninput = check;
+      area.onchange = () => {
+        const v = area.value.replace(/\r/g, '');
+        if (!v.trim() || v === IBX.text) delete r.infoboxText; else r.infoboxText = v;
+        persist();
+      };
+      const reset = el('button', { class: 'tiny', text: 'Reset to default', title: 'Put the WebMUGEN text back.',
+        onclick: () => { delete r.infoboxText; persist(); } });
+      // (el() sets attributes, and any disabled attribute disables.)
+      reset.disabled = !!READ_ONLY || r.infoboxText === undefined;
+      const note = el('div', { class: 'meta', text: studioPack
+        ? t('What the F1 box says in your game. It fits {lines} lines of up to {max} characters.', { lines: IBX.maxLines, max: IBX.width })
+        : 'This screenpack brings its own F1 box. This text shows only with the WebMUGEN screenpack (ikemen1).' });
+      const card = el('div', { class: 'card', id: 'infoboxCard' },
+        el('label', { text: 'F1 box text' }), area, reset, note);
+      themes.append(card);
+      check();
     }
     // What the pack in use brings besides its screens: its own common states
     // and tag system (the block beside #themeExtrasDlg).
@@ -10587,6 +10711,8 @@ function hostSync(r) {
     else delete state.roster.leaderboardLook;
     if (r.lobbyLookStored) state.roster.lobbyLook = r.lobbyLookStored;
     else delete state.roster.lobbyLook;
+    if (r.namePlates) state.roster.namePlates = r.namePlates;
+    else delete state.roster.namePlates;
     if (r.queueMode && r.queueMode.mode !== 'single') state.roster.queueMode = { mode: r.queueMode.mode, size: r.queueMode.size };
     else delete state.roster.queueMode;
   }
@@ -12216,6 +12342,8 @@ async function renderHosting(host) {
         else delete state.roster.leaderboardLook;
         if (r.lobbyLookStored) state.roster.lobbyLook = r.lobbyLookStored;
         else delete state.roster.lobbyLook;
+        if (r.namePlates) state.roster.namePlates = r.namePlates;
+        else delete state.roster.namePlates;
         if (r.queueMode && r.queueMode.mode !== 'single') state.roster.queueMode = { mode: r.queueMode.mode, size: r.queueMode.size };
         else delete state.roster.queueMode;
       }
@@ -12677,6 +12805,74 @@ async function renderHosting(host) {
     note(LKT.side, 'The preview is the game’s own lobby panel with made-up players. Test in Browser shows the look in a real lobby, and the next Website export carries it (a Public build has no lobby, so it leaves the look out).');
   }
 
+  // ---- the name plates' look ----
+  // THE ONLINE NAME PLATES' LOOK (public/ikemen/nameplates-core.js, kept as
+  // roster.namePlates: only what differs from the built-in look, no key for
+  // the default): the host's default for every player of the site, in
+  // ranked, casual and lobby matches. Players can still change it on their
+  // own screen (the game page's Name plates panel). The form and the preview
+  // are the game page's own (one builder, the Studio skin). Saved on its own
+  // POST a moment after the last change, WITHOUT the redraw commit() does, so
+  // a slider or a drag keeps going; the preview follows at once.
+  if (window.ikemenPlatesCore && window.ikemenPlatesCore.buildForm) {
+    const NP = window.ikemenPlatesCore;
+    NP.ensureStyle();
+    let hostNP = NP.normalize(H.namePlates || {});
+    const det = group(t('Name plates'), t('how online names look in your matches'), !!H.namePlates);
+    const pill = det.querySelector('summary .only');
+    note(det, t('The names over online matches on your site: ranked, casual and lobbies. Players can still change them on their own screen. Test in Browser shows it right away, and the next Website export carries it (a Public build has no online names, so it leaves the look out).'));
+    const wrap = document.createElement('div'); wrap.className = 'lookui npui np-studio';
+    const main = document.createElement('div'); main.className = 'lkmain';
+    const side = document.createElement('div'); side.className = 'lkside';
+    wrap.append(main, side);
+    det.appendChild(wrap);
+    const look = () => NP.merge(hostNP, {});
+    let timer = 0, upd = null, prev = null;
+    const saveNow = async () => {
+      timer = 0;
+      const stored = NP.toRoster(hostNP);
+      try {
+        const r = await api('/api/local-config', JSON.stringify({ namePlates: stored || {} }));
+        HOSTING = r;
+        if (state && state.roster) { if (r.namePlates) state.roster.namePlates = r.namePlates; else delete state.roster.namePlates; }
+      } catch (e) { toast(e.message, 'err'); }
+    };
+    const paint = () => {
+      upd(); prev.update();
+      const on = !!NP.toRoster(hostNP);
+      // custom/default, not on/off: plates show with the built-in look too
+      if (pill) {
+        pill.className = 'only' + (on ? ' adv' : '');
+        pill.textContent = on ? t('custom') : t('default');
+        pill.title = on ? t('Your own look. Reaches the next Test in Browser load and the next export.') : t('The built-in look. Players see plates either way.');
+      }
+      // style, not [hidden]: the Studio's #settings button rules set display
+      reset.style.display = on ? '' : 'none';
+    };
+    const set = (patch, how) => {
+      const n = NP.normalize(patch);
+      const e = look();
+      for (const k of Object.keys(n)) e[k] = n[k];
+      hostNP = NP.diff(e, NP.DEFAULTS);
+      paint();
+      clearTimeout(timer);
+      timer = setTimeout(saveNow, how === 'input' ? 700 : 250);
+    };
+    upd = NP.buildForm(main, { skin: 'studio', get: look, set, mine: (k) => Object.prototype.hasOwnProperty.call(hostNP, k) });
+    prev = NP.makePreview(side, { get: look, set, tryBar: true });
+    const bar = document.createElement('div'); bar.className = 'np-try';
+    const reset = document.createElement('button'); reset.type = 'button'; reset.className = 'np-o';
+    reset.textContent = t('Back to the default look');
+    reset.title = t('Every name plate setting back to the built-in look.');
+    reset.onclick = () => { hostNP = {}; paint(); clearTimeout(timer); saveNow(); };
+    bar.appendChild(reset);
+    side.appendChild(bar);
+    const pv = document.createElement('div'); pv.className = 'np-hint';
+    pv.textContent = t('The picture is a real match with made-up players. Drag a name to place it.');
+    side.appendChild(pv);
+    paint();
+  }
+
   // ---- TURN relay ----
   {
     const det = group('TURN relay', 'for strict home or phone internet', !!V.meteredApp);
@@ -12772,13 +12968,18 @@ async function renderHosting(host) {
     // at that size and the game skips the team menu. It is also where the
     // game page's lobby Create form starts (IKEMEN_BRAND.matchMode); the
     // lobby's host can pick another mode there.
+    // In an add004 tag build (H.add004Tag, teamplay.add004TagForBuild) Simul
+    // and Tag are one mode: add004's tag runs on Simul and the build plays Tag
+    // as Simul, so the list has one Simul / Tag entry and no Tag of its own
+    // (a bundle already set to Tag shows on it; nothing is rewritten until
+    // the mode is changed here).
     const Q = H.queueMode || { mode: 'single', size: 1 };
-    const QL = { single: t('1 vs 1 (Single)'), simul: t('Simul'), tag: t('Tag'), turns: t('Turns') };
+    const QL = { single: t('1 vs 1 (Single)'), simul: H.add004Tag ? t('Simul / Tag') : t('Simul'), tag: t('Tag'), turns: t('Turns') };
     const qMode = document.createElement('select');
-    for (const v of ['single', 'simul', 'tag', 'turns']) {
+    for (const v of H.add004Tag ? ['single', 'simul', 'turns'] : ['single', 'simul', 'tag', 'turns']) {
       const o = document.createElement('option'); o.value = v; o.textContent = QL[v]; qMode.appendChild(o);
     }
-    qMode.value = QL[Q.mode] ? Q.mode : 'single';
+    qMode.value = H.add004Tag && Q.mode === 'tag' ? 'simul' : QL[Q.mode] ? Q.mode : 'single';
     const qSize = document.createElement('select');
     for (const n of [2, 3, 4]) {
       const o = document.createElement('option'); o.value = String(n); o.textContent = t('{n} a side', { n }); qSize.appendChild(o);
@@ -12795,11 +12996,12 @@ async function renderHosting(host) {
     row(det, 'Match mode', 'What CASUAL and RANKED matches play, and the mode a new LOBBY starts on (its host can pick another there). Both players get the same mode and team size, and the team menu is skipped. '
       + 'HOST GAME and JOIN GAME stay 1 vs 1. Needs the Online menu on; applied when a build is made.', qWrap);
     const add004Says = t('This bundle carries add004\u2019s tag system, which runs on <b>Simul</b> with teams of <b>3</b>.');
+    const add004Merged = t('This bundle has add004\u2019s tag system, so Simul and Tag are the same thing here, and Tag plays as Simul. Teams of <b>3</b> are what add004 is made for.');
     hint(det, qMode.value === 'single'
       ? t('Each player picks one fighter, the online default.') + (H.add004Tag ? ' ' + add004Says : '')
       : t('<b>{mode}, {n} a side</b> in every CASUAL and RANKED match, and where a new LOBBY starts. Team modes load more fighters, which on the website means more memory and more rollback work every frame; online VERSUS is 1 vs 1 because Simul is not stable over the web netcode yet. Play a few matches with a friend before you rely on it (in a lobby, or both of you queue at the same time; HOST and JOIN stay 1 vs 1).',
         { mode: QL[qMode.value], n: qSize.value })
-        + (H.add004Tag && qMode.value !== 'simul' ? ' ' + add004Says : ''));
+        + (H.add004Tag ? ' ' + (qMode.value === 'simul' ? add004Merged : add004Says) : ''));
     note(det, (H.servedPageHasIdentity ? '' : t('Test in browser runs without the leaderboard - it only reaches your Website export.') + ' ')
       + t('Changes here reach a build the next time you export it, with Public build off (a Public build leaves the leaderboard out).'));
 
@@ -18445,6 +18647,11 @@ window.renderLifebar = async function renderLifebar(host) {
       what: t('latch an AI switch on commands no player can press'),
       where: rows.map((r) => r.files.map(base).join(', ')).join('; '),
       did: t('Switch released while a player controls the character, in each shipped copy.') }),
+    // straycomma.patchJunk: a Shift-JIS full-width "!" the engine refuses
+    'stray-bytes': (rows) => ({
+      what: t('have a full-width symbol before a trigger’s ='),
+      where: rows.map((r) => r.files.map(base).join(', ')).join('; '),
+      did: t('Symbol dropped in each shipped copy, so the line reads the way MUGEN read it.') }),
     'v2-own-palettes': (rows) => ({
       what: t('name .act files for slots their SFF v2 file already holds'),
       where: rows.map((r) => r.files.map(base).join(', ') + ' ' + slotsText(r.slots || [])).join('; '),
@@ -18501,6 +18708,27 @@ window.renderLifebar = async function renderLifebar(host) {
     notesBox.append(prompt((of === 1 ? t('{export}: the audit read {n} of 1 character', { export: titled, n: read })
       : t('{export}: the audit read {n} of {of} characters', { export: titled, n: read, of: of.toLocaleString('en-US') }))
       + (Number.isFinite(a.ms) ? ' ' + t('in {s} s', { s: (a.ms / 1000).toFixed(1) }) : '')));
+    // THE COMPILE CHECK FIRST (compilecheck.js): who this build's engine will
+    // not load, so the build left them out, each with the engine's own file,
+    // line and message. A check that did not run says so, never a quiet pass.
+    const cc = notes.compile;
+    if (cc) {
+      if (!cc.ran) {
+        notesBox.append(noteLine(document.createTextNode(t('The compile check did not run for this build ({why}). Nobody was checked, and a character that does not compile stops the game when it loads.', { why: I18n.server(cc.problem || '') }))));
+      }
+      const eng = kindWord(cc.engine === 'web' ? 'web' : 'desktop');
+      for (const x of cc.leftOut || []) {
+        noted.add(x.id);
+        notesBox.append(entry('flag', [x.id], nameOf(x.id),
+          x.kind === 'missing-def' ? t('its .def is not in its folder') : t('won\'t compile on the {engine} engine: {message}', { engine: eng, message: x.message || '' }),
+          (x.file || x.def || '') + (x.line ? ':' + x.line : ''),
+          t('Left out of this build. Its cell is an unused cell, so everyone else keeps their place. Your roster stays as it is.')));
+      }
+      const un = cc.unknown || [];
+      if (un.length) {
+        notesBox.append(noteLine(document.createTextNode(t('Not checked, so they stay in the build: {names}.', { names: un.map((x) => nameOf(x.id) + ' (' + (x.message || x.kind) + ')').join(', ') }))));
+      }
+    }
     // Breaks first: one entry per character, each with its own file and line.
     for (const b of notes.breaks || []) {
       noted.add(b.id);
@@ -18591,7 +18819,8 @@ window.renderLifebar = async function renderLifebar(host) {
     // its own (WB's line) is translated now, before the typing takes the text.
     I18n.pass(notesBox);
     typeOut(notesBox);
-    const all = (notes.chars || []).length;
+    // the build's characters plus the ones the compile check left out of it
+    const all = (notes.chars || []).length + ((notes.compile && notes.compile.leftOut) || []).length;
     const nb = document.getElementById('exportNoted');
     nb.replaceChildren();
     const n = noted.size, allN = all.toLocaleString('en-US');

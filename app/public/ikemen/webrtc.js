@@ -2023,14 +2023,25 @@
   // picked a team mode is told so.
   const LOBBY_MODE_KINDS = ['single', 'simul', 'tag', 'turns'];
   const LOBBY_MODE_NAMES = { single: '1v1', simul: 'Simul', tag: 'Tag', turns: 'Turns' };
+  // AN ADD004 TAG BUILD (IKEMEN_BRAND.add004Tag, written by the export): add004
+  // turns Simul into tag, so Simul and Tag are one mode there. The form shows
+  // one Simul/Tag button and asks for Simul, and a Simul or Tag lobby reads
+  // 'Simul/Tag'. Only what the page shows: the build's own online mod plays
+  // Tag as Simul (queuemode.js hookLua), whatever mode the server reports.
+  function lobbyAdd004() { const b = globalThis.IKEMEN_BRAND; return !!(b && b.add004Tag === true); }
+  function lobbyKindName(k) { return lobbyAdd004() && (k === 'simul' || k === 'tag') ? 'Simul/Tag' : LOBBY_MODE_NAMES[k]; }
   function lobbyModeOk(v) { return v === 'single' || (typeof v === 'string' && /^(simul|tag|turns)[234]$/.test(v)); }
   function lobbyModeOf(v) { return lobbyModeOk(v) ? v : 'single'; }
-  // '1v1', 'Simul 3', 'Tag 2', 'Turns 4'
+  // '1v1', 'Simul 3', 'Tag 2', 'Turns 4' ('Simul/Tag 3' in an add004 tag build)
   function lobbyModeLabel(v) {
     const m = lobbyModeOf(v);
-    return m === 'single' ? LOBBY_MODE_NAMES.single : LOBBY_MODE_NAMES[m.slice(0, -1)] + ' ' + m.slice(-1);
+    return m === 'single' ? LOBBY_MODE_NAMES.single : lobbyKindName(m.slice(0, -1)) + ' ' + m.slice(-1);
   }
-  function lobbyModeDefault() { const b = globalThis.IKEMEN_BRAND; return lobbyModeOf(b && b.matchMode); }
+  function lobbyModeDefault() {
+    const b = globalThis.IKEMEN_BRAND;
+    const m = lobbyModeOf(b && b.matchMode);
+    return lobbyAdd004() && /^tag/.test(m) ? 'simul' + m.slice(-1) : m;
+  }
   // What this page's lobby plays: the server's word, or 1 vs 1 when it has none.
   function lobbyModeNow() { const v = lobby && lobby.view; return v && lobbyModeOk(v.mode) ? v.mode : 'single'; }
   function lobbyName(id) {
@@ -2065,6 +2076,21 @@
     queueP2 = asciiName(lobbyName(c.b));
     queueRated = false;
     queueLobby = true;
+  }
+  // THE NAME PLATES' LOOK for this match (nameplates-core.js, ikemenPlates:
+  // the host's default under the player's own changes): the np= key for line
+  // 4 of queueNames(), or '' for the Lua's built-in look. The match decides
+  //
+  // watching one: queueRole '' on a lobby watch) and whether the team names
+  // are stacked under the life bars (Simul or Tag: the lobby's mode, or the
+  // build's Match mode for the queues). ikemenPlates caches the line, so this
+  // costs a string compare per poll.
+  function platesLine() {
+    const P = globalThis.ikemenPlates;
+    if (!P || typeof P.line !== 'function') return '';
+    const kind = queueLobby ? (queueRole ? 'lobby' : 'watch') : (queueRated ? 'ranked' : 'casual');
+    const mode = queueLobby ? ((lobby && lobby.cur && lobby.cur.mode) || lobbyModeNow()) : lobbyModeDefault();
+    try { return P.line({ kind, team: /^(simul|tag)/.test(mode || '') }) || ''; } catch (e) { return ''; }
   }
   function lobbyStatusOf(id) {
     const v = lobby.view;
@@ -2474,10 +2500,13 @@
   // THE MATCH MODE on the Create form: 1v1 / Simul / Tag / Turns and, for a
   // team mode, the team size (2-4), starting on the build's Match mode. Kept
   // in lobby.form.mm ('single', 'simul3'...) while the form is redrawn (the
-  // tabs), and the team size a team mode last had in lobby.form.mmSize.
+  // tabs), and the team size a team mode last had in lobby.form.mmSize. In an
+  // add004 tag build there is no Tag button: Simul is labeled Simul/Tag.
   function lobbyModeForm(b) {
     const f = lobby.form;
+    const kindsShown = lobbyAdd004() ? LOBBY_MODE_KINDS.filter((k) => k !== 'tag') : LOBBY_MODE_KINDS;
     if (!lobbyModeOk(f.mm)) f.mm = lobbyModeDefault();
+    if (lobbyAdd004() && /^tag/.test(f.mm)) f.mm = 'simul' + f.mm.slice(-1);
     if (![2, 3, 4].includes(f.mmSize)) f.mmSize = f.mm === 'single' ? 2 : Number(f.mm.slice(-1));
     b.appendChild(lbEl('div', 'lb-sec', 'Match mode'));
     const row = lbEl('div', 'lb-mm');
@@ -2488,14 +2517,16 @@
     const kinds = {};
     const draw = () => {
       const k = f.mm === 'single' ? 'single' : f.mm.slice(0, -1);
-      for (const x of LOBBY_MODE_KINDS) kinds[x].setAttribute('aria-pressed', String(x === k));
+      for (const x of kindsShown) kinds[x].setAttribute('aria-pressed', String(x === k));
       size.hidden = k === 'single';
       val.textContent = String(f.mmSize);
     };
     const pick = (k) => { f.mm = k === 'single' ? 'single' : k + f.mmSize; draw(); };
-    for (const k of LOBBY_MODE_KINDS) {
-      kinds[k] = lbButton(LOBBY_MODE_NAMES[k], () => pick(k), 'lb-mm-' + k);
-      kinds[k].title = k === 'single' ? 'One fighter each' : LOBBY_MODE_NAMES[k] + ': both players get a team of the size below';
+    for (const k of kindsShown) {
+      kinds[k] = lbButton(lobbyKindName(k), () => pick(k), 'lb-mm-' + k);
+      kinds[k].title = k === 'single' ? 'One fighter each'
+        : lobbyAdd004() && k === 'simul' ? 'Simul/Tag: this game\'s tag mode runs on Simul, so they\'re the same thing here. Both players get a team of the size below'
+          : LOBBY_MODE_NAMES[k] + ': both players get a team of the size below';
       row.appendChild(kinds[k]);
     }
     const step = (d) => {
@@ -2587,6 +2618,13 @@
     spec.appendChild(document.createTextNode('Spectate only'));
     spec.title = 'Only watch: never put in line. Turning it off puts you at the back of the line.';
     rowc.appendChild(spec);
+    // the player's own name plate look (nameplates-core.js): where lobby
+    // players and watchers are when they notice the plates
+    if (globalThis.ikemenPlates) {
+      const np = lbButton('Name plates', () => globalThis.ikemenPlates.open(), 'lb-plates');
+      np.title = 'How the player names look over the fight. Only on your screen.';
+      rowc.appendChild(np);
+    }
     rowc.appendChild(lbButton('Leave', () => lobbyLeave('You left the lobby.'), 'lb-leave'));
     b.appendChild(rowc);
     if (lobby.note) b.appendChild(lbEl('div', 'lb-msg', lobby.note));
@@ -3472,6 +3510,14 @@
     return lobbyCan.state === 'yes';
   }
   lobbyCanCheck();
+  // The options strip's Name plates row (nameplates-core.js) only where this
+  //
+  // relay. A page with neither never draws a plate. The relay as SET (the
+  // brand or ?signal=), not signalUrl(): that one falls back to a dev relay
+  // on localhost, which would put the row on every local page.
+  if (globalThis.ikemenPlates && (IDENTITY_URL || SIGNAL_URL || new URLSearchParams(location.search).get('signal'))) {
+    try { globalThis.ikemenPlates.showRow(); } catch (e) { /* no row */ }
+  }
 
   globalThis.ikemenNet = {
     start(mode) {
@@ -3557,7 +3603,13 @@
       //
       var token = queueRated ? String(queueStartedAt || 0) : '';
       var base = queueP1 + '\n' + queueP2 + '\n' + token;
-      return rankedStatusLine && !queueLobby ? base + '\n' + rankedStatusLine : base;
+      //
+      // and np=, this player's name plate look (nameplates-core.js), only
+      // when it is not the Lua's built-in look. Both empty: 3 lines, as ever.
+      var line4 = rankedStatusLine && !queueLobby ? rankedStatusLine : '';
+      var plates = platesLine();
+      if (plates) line4 = line4 ? line4 + ';' + plates : plates;
+      return line4 ? base + '\n' + line4 : base;
     },
 
     //

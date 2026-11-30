@@ -38,6 +38,12 @@ const KINDS = {
   'ai-switch-release': 'audit',
   // straycomma.js: a comma before a flag trigger's = that the 2.5 engine refuses
   'stray-comma': 'audit',
+  // straycomma.patchJunk: a non-ASCII word before a flag trigger's = (a
+  // Shift-JIS full-width "!"), dropped the way MUGEN read it
+  'stray-bytes': 'audit',
+  // straycomma.patchCompare: another token the 2.4 engine skipped before a
+  // flag trigger's = (Kuromaru's `p2statetype ! = A`), or >=, <=, := it read as =
+  'flag-compare': 'audit',
   'v2-own-palettes': 'audit',
   'v1-base-palette': 'audit',
   'mugen-hit-priority': 'audit',
@@ -80,7 +86,25 @@ function titleOf(kind, roster) {
   return String((roster && roster.siteTitle) || '').trim();
 }
 
-function forExport({ kind, roster, charFixes, budgetMs = 20000, audit } = {}) {
+// THE COMPILE CHECK (compilecheck.js summary) as the notes carry it: whether
+// it ran, which engine, and one row per character it left out of this build
+// (kind 'compile-fail' or 'compile-panic', the def, file:line and the engine's
+// own message) or could not decide (kept in the build). The card words it
+// (studio.html renderNotes); a check that did not run is a line of its own,
+// never a silent pass.
+function compileOf(cc) {
+  if (!cc) return null;
+  const row = (x) => ({ id: x.id, kind: x.kind || 'compile-fail', def: x.def || null, file: x.file || null, line: x.line || null, shipLine: x.shipLine || null, message: x.message || null });
+  return {
+    engine: cc.engine, ran: !!cc.ran, problem: cc.problem || null,
+    leftOut: (cc.leftOut || []).map(row),
+    unknown: (cc.unknown || []).map(row),
+    checked: cc.checked || 0, cached: cc.cached || 0, ms: cc.ms || 0,
+    folder: cc.folder ? { ran: !!cc.folder.ran, problem: cc.folder.problem || null } : null,
+  };
+}
+
+function forExport({ kind, roster, charFixes, budgetMs = 20000, audit, compileCheck } = {}) {
   roster = roster || {};
   const real = realCharsOf(roster);
   const seen = new Set();
@@ -107,6 +131,8 @@ function forExport({ kind, roster, charFixes, budgetMs = 20000, audit } = {}) {
     if (f.kind === 'mugen-hit-priority') row.count += f.hitdefs || 0;
     else if (f.kind === 'ai-switch-release') row.count += f.switches || 0;
     else if (f.kind === 'stray-comma') row.count += f.commas || 0;
+    else if (f.kind === 'stray-bytes') row.count += f.words || 0;
+    else if (f.kind === 'flag-compare') row.count += f.compares || 0;
     else if (f.kind === 'v2-own-palettes') { row.slots = (row.slots || []).concat(f.slots || []); row.count += (f.slots || []).length; }
     else if (f.kind === 'v1-base-palette') { row.count += f.replaced || 0; row.axis = (row.axis || 0) + ((f.axis || []).length); }
     else if (f.kind === 'plus-frames') { row.count += f.links || 0; row.unfixable = (row.unfixable || 0) + ((f.unfixable || []).length); }
@@ -142,7 +168,8 @@ function forExport({ kind, roster, charFixes, budgetMs = 20000, audit } = {}) {
     fixes,
     choices,
     audit: { audited, of: chars.length, skipped, failed, worthALook: worth, ms: Date.now() - t0 },
+    compile: compileOf(compileCheck),
   };
 }
 
-module.exports = { forExport, breaksOf, KINDS };
+module.exports = { forExport, breaksOf, compileOf, KINDS };

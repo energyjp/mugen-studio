@@ -66,12 +66,21 @@ app\Dependencies\ikemen-go-src\bin\ikemen-v2.wasm - Ikemen GO, the web engine
   golang.org/x/text v0.44.0  (BSD-3-Clause, see [2])
   gopkg.in/ini.v1 v1.67.0  (Apache-2.0, see [33])
 
-app\Dependencies\Ikemen_GO-modern-input-windows.zip - Ikemen GO for Windows, the official modern-input pre-release, GitHub release branch-modern-input of ikemen-engine/Ikemen-GO, unmodified
+app\Dependencies\compile-check-web.wasm, compile-check-desktop.wasm - the compile check:
+    Ikemen GO's own compiler, built from the same source and the same Go modules as ikemen-v2.wasm above
+    (the desktop one with the compiler as the Windows engine zip has it). The notices above cover them.
+
+app\Dependencies\Ikemen_GO-modern-input-windows.zip - Ikemen GO for Windows, the official modern-input pre-release built from commit 07c692fb of ikemen-engine/Ikemen-GO, unmodified
     Its own notices are LICENSES.txt inside the zip, and every Desktop export
     unpacks that file beside the engine: Ikemen GO (MIT), its CC BY 3.0 and CC
     BY-NC 3.0 art, FFmpeg (LGPL-2.1; 7 DLLs in lib\), libvpx (BSD-3-Clause),
-    libxmp (MIT) and SDL2 (zlib). The FFmpeg source is on the Ikemen GO
-    release page (src_ffmpeg.tar.gz). Also in the zip, and not in that file
+    libxmp (MIT) and SDL2 (zlib). The FFmpeg source is
+    app\Dependencies\src_ffmpeg.tar.gz, next to this zip: FFmpeg commit
+    f9db090b and libvpx v1.15.2, unchanged (upstream's release page that
+    carried it was taken down). The engine is built from
+    https://github.com/ikemen-engine/Ikemen-GO/commit/07c692fb7a78a26002e35aedc73cdac351465142.
+    This zip and that file come with the Studio download, so if you deleted
+    them, download the Studio again. Also in the zip, and not in that file
     (every Desktop export carries these in its own THIRD-PARTY-NOTICES.txt):
   Go runtime and standard library in Ikemen_GO.exe (go1.27.4)  (BSD-3-Clause, see [2])
   github.com/Eiton/vulkan v0.0.0-20260924123253-b670409ed96a  (MIT, see [34])

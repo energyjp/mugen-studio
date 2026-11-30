@@ -6,8 +6,10 @@
 // The web export ships our own wasm engine (WebMUGEN: upstream's modern-input
 // engine with the browser port, netplay and lobbies), and nothing here touches
 // it. A desktop build is a different thing entirely: upstream's OFFICIAL
-// modern-input build, unmodified - the GitHub pre-release branch-modern-input
-// (Ikemen_GO-modern-input-windows.zip), later the versioned release that
+// modern-input build, unmodified - Ikemen_GO-modern-input-windows.zip, built
+// from upstream commit 07c692fb (upstream took that GitHub pre-release down on
+// 2026-11-25, so the zip now comes only with the Studio download, in
+// app/Dependencies), later the versioned release that
 // replaces it; never 1.0.x again and never an engine of ours (Decision 24,
 // docs/UPSTREAM-MODERN-INPUT-PLAN.md) - with the roster this Studio manages
 // laid into it. Only CONTENT is shared between the two. Netplay, lobbies,
@@ -1059,6 +1061,8 @@ function fixCopiedCharacters(copied) {
         if (h.count) changed.push({ file: 'chars/' + c.mountAs + '/' + h.rel, kind: 'mugen-hit-priority', hitdefs: h.count });
         if (h.latches) changed.push({ file: 'chars/' + c.mountAs + '/' + h.rel, kind: 'ai-switch-release', switches: h.latches });
         if (h.commas) changed.push({ file: 'chars/' + c.mountAs + '/' + h.rel, kind: 'stray-comma', commas: h.commas });
+        if (h.junk) changed.push({ file: 'chars/' + c.mountAs + '/' + h.rel, kind: 'stray-bytes', words: h.junk });
+        if (h.compares) changed.push({ file: 'chars/' + c.mountAs + '/' + h.rel, kind: 'flag-compare', compares: h.compares });
       }
       let p = null;
       // a source that wears the costume is baked in the build's pal1: the order and the Studio's colors pick it
@@ -1124,7 +1128,9 @@ function fixCopiedCharacters(copied) {
 
 // The Command Lists this build's characters carry, as text: each copied def's
 // [Files] movelist, the Studio's (cmdlist.js, written above) or the
-// character's own, once per file (cmdlistfit.js measures their rows).
+// character's own, once per file (cmdlistfit.js measures their rows):
+// [{ abs, text, utf8 }] (utf8: the file is UTF-8 as read, so a cut name can be
+// written back without changing any other byte).
 function buildMovelists(copied) {
   const out = [], seen = new Set();
   const BTN = require('./buttonstyle.js');
@@ -1140,7 +1146,7 @@ function buildMovelists(copied) {
       const abs = path.resolve(path.dirname(defAbs), ...rel.split('/'));
       if (seen.has(abs.toLowerCase())) continue;
       seen.add(abs.toLowerCase());
-      try { out.push(fs.readFileSync(abs, 'utf8')); } catch (e) { /* named but missing: nothing to measure */ }
+      try { const buf = fs.readFileSync(abs); const text = buf.toString('utf8'); out.push({ abs, text, utf8: Buffer.from(text, 'utf8').equals(buf) }); } catch (e) { /* named but missing: nothing to measure */ }
     }
   }
   return out;
@@ -1166,7 +1172,21 @@ function pointLogoStoryboard(t, want, custom) {
   return t.replace(/^([ \t]*\[Files\][^\r\n]*)/mi, (m, k) => k + '\r\nlogo.storyboard = ' + want);
 }
 
+// THE COMPILE CHECK'S CUT (compilecheck.js, GRAIL 3.2b2): opts.leaveOut names
+// the characters (mountAs) this engine cannot load, and opts.compileCheck is
+// that check's summary for the log and the result. The whole export runs on
+// the roster with those characters as unused cells (vfslib.withLeftOut), so
+// no select line, folder, gallery pair or Scene Viewer entry names them, and
+// every other cell keeps its place. roster.json is never written for it.
 function exportDesktop(opts = {}) {
+  const cc = opts.compileCheck || null;
+  for (const l of require('./compilecheck.js').logLines(cc)) console.log('desktop: ' + l);
+  const result = vfslib.withLeftOut(opts.leaveOut || [], () => exportDesktopBuild(opts));
+  if (cc) result.compileCheck = cc;
+  return result;
+}
+
+function exportDesktopBuild(opts = {}) {
   // A desktop build is always V2. The V2 bundle - release-v2/data, which is
   // where the ikemen1 motif lives - is only walked into the VFS index when
   // IKEMEN_V2 is set (vfslib.js:565). server.js sets it for every Studio
@@ -1208,8 +1228,8 @@ function exportDesktop(opts = {}) {
   GENERATED.clear();
   const zip = opts.engineZip || findEngineZip();
   if (!zip || !fs.existsSync(zip)) {
-    throw new Error('no official Ikemen GO zip found - put upstream\'s Ikemen_GO-modern-input-windows.zip'
-      + ' in the project folder');
+    throw new Error('no official Ikemen GO zip found - Ikemen_GO-modern-input-windows.zip comes with the Studio download (app\\Dependencies)'
+      + ', so if you deleted it, download the Studio again');
   }
   const dest = resolveDest(opts);
   const engineName = path.basename(zip, '.zip');
@@ -1221,16 +1241,16 @@ function exportDesktop(opts = {}) {
   const EZ = require('./enginezip.js');
   const engineFmt = EZ.engineFormat(zip);
   if (engineFmt && engineFmt.id === 'keys') {
-    throw new Error(path.basename(zip) + ' reads the old controls ([Keys_Pn]): the desktop export now builds on upstream\'s modern-input engine - put upstream\'s Ikemen_GO-modern-input-windows.zip in the project folder instead');
+    throw new Error(path.basename(zip) + ' reads the old controls ([Keys_Pn]): the desktop export now builds on upstream\'s modern-input engine - use the Ikemen_GO-modern-input-windows.zip that comes with the Studio download (app\\Dependencies) instead');
   }
   if (!engineFmt) {
-    throw new Error(path.basename(zip) + ' has an Ikemen_GO.exe that names none of the control sections the desktop export writes - put upstream\'s Ikemen_GO-modern-input-windows.zip in the project folder instead');
+    throw new Error(path.basename(zip) + ' has an Ikemen_GO.exe that names none of the control sections the desktop export writes - use the Ikemen_GO-modern-input-windows.zip that comes with the Studio download (app\\Dependencies) instead');
   }
   // One format for web and desktop (keylib FORMAT_V2, plan 1.28): an earlier
   // pre-release that still reads [ButtonMapping_*] / [ControllerSetup_*] would
   // ignore every control the export writes.
   if (engineFmt.id !== keylib.FORMAT_V2.id) {
-    throw new Error(path.basename(zip) + ' is an earlier modern-input pre-release that reads [ButtonMapping_*] and [ControllerSetup_*]: the export writes [ControllerMapping_*] and [ButtonSetup_*] - download the current Ikemen_GO-modern-input-windows.zip');
+    throw new Error(path.basename(zip) + ' is an earlier modern-input pre-release that reads [ButtonMapping_*] and [ControllerSetup_*]: the export writes [ControllerMapping_*] and [ButtonSetup_*] - use the Ikemen_GO-modern-input-windows.zip that comes with the Studio download (app\\Dependencies) instead');
   }
   const cfgFmt = keylib.formatV2(engineFmt.id);
 
@@ -1338,6 +1358,8 @@ function exportDesktop(opts = {}) {
     // here (a missing one failed the export with "reading 'length'").
     if (c.kind === 'mugen-hit-priority' || c.kind === 'ai-switch-release' || c.kind === 'command-list') continue;
     if (c.kind === 'stray-comma') console.log('desktop: ' + c.file + ' ' + c.commas + (c.commas === 1 ? ' stray comma' : ' stray commas') + ' before a trigger\'s = dropped (straycomma.js), so this engine compiles the comparison the author meant');
+    else if (c.kind === 'stray-bytes') console.log('desktop: ' + c.file + ' ' + c.words + (c.words === 1 ? ' non-ASCII word' : ' non-ASCII words') + ' before a trigger\'s = dropped (straycomma.js), so this engine compiles the comparison MUGEN read');
+    else if (c.kind === 'flag-compare') console.log('desktop: ' + c.file + ' ' + c.compares + (c.compares === 1 ? ' trigger comparison written the way the older engine read it' : ' trigger comparisons written the way the older engine read them') + ' (straycomma.patchCompare: a stray word or "!" before the =, >=, <=, := read as =, or a HitDefAttr with no = read as 0), so this engine loads the character');
     else if (c.kind === 'palettes') console.log('desktop: ' + c.file + ' palettes added: ' + (c.slots.join(', ') || 'none') + (c.skipped.length ? ' (skipped ' + c.skipped.map((s) => s.slot + ': ' + s.why).join('; ') + ')' : ''));
     else if (c.kind === 'portrait-fit') console.log('desktop: ' + c.file + ' portraits fitted to this screenpack: ' + c.slots.map((s) => s.slot + ' ' + s.w + 'x' + s.h).join(', '));
     else if (c.kind === 'palette-order') console.log('desktop: ' + c.file + ' palette slots renumbered: ' + c.moved + ' moved');
@@ -2238,10 +2260,18 @@ function exportDesktop(opts = {}) {
     const readBuild = (rel) => { try { const p = path.join(dest, ...String(rel).split('/')); return fs.statSync(p).isFile() ? fs.readFileSync(p) : null; } catch (e) { return null; } };
     const before = fs.readFileSync(sysDef, 'latin1');
     let r = null;
-    try { r = CF.fit(motifRel, before, buildMovelists(copied.copied), readBuild); } catch (e) { console.log('desktop: the Command List could not be measured (' + e.message + '); its window is the pack\'s'); r = null; }
+    const lists = buildMovelists(copied.copied);
+    try { r = CF.fit(motifRel, before, lists.map((l) => l.text), readBuild); } catch (e) { console.log('desktop: the Command List could not be measured (' + e.message + '); its window is the pack\'s'); r = null; }
     if (r) {
       if (r.text !== before) writeOut(sysDef, r.text, 'latin1');
       commandListFit = r.info;
+      // rows still too long at the smallest scale: the build's copy of the list with those names cut
+      // (a file that is not UTF-8 is left as it is: its bytes would not survive the round trip;
+      // a movelist a def names outside its copied folder is not this export's copy: never written)
+      let cutFiles = 0;
+      const ownCopy = (abs) => { const rel = path.relative(charsDir, abs); return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel); };
+      (r.lists || []).forEach((t, i) => { if (t != null && lists[i].utf8 && ownCopy(lists[i].abs)) { writeOut(lists[i].abs, t, 'utf8'); cutFiles++; } });
+      if (r.info.cut && r.info.cut.rows) console.log('desktop: the Command List cut ' + r.info.cut.rows + ' name(s) too long for the screen with "' + r.info.cut.ellipsis + '" (' + cutFiles + ' file(s)), e.g. ' + r.info.cut.examples[0]);
       for (const [name, s] of Object.entries(r.info.sections)) {
         console.log('desktop: the Command List in [' + name + '] ' + (s.fits ? 'fits its window (' + s.need + ' of ' + s.width + ')'
           : s.mirrored ? 'window ' + s.newWidth + ', ending as far from the right edge as it starts from the left (was ' + s.width + '; its widest row needs ' + s.need + ')'

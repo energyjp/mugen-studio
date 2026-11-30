@@ -32,7 +32,11 @@
 // and 200-999 only where the input is more than a button (F+x, a+b, a motion,
 // a direction in the air): "Unique Attacks", the heading KFM's own list and
 // shipped lists give command normals. Plain normals, crouching normals and
-// movement stay out of the file.
+// movement stay out of the file. 5000 and up (2026-11-29; Lucifer's supers are
+// 7300-7600): the block tells, not the number - it asks for power >= 1000 =
+// super, a motion = special, else the 200-999 rule; in 5000-5999 (the engine's
+// get-hit states: rolls, recoveries) only a motion. Those rows never change the
+// name a row under 5000 gets (the template and shared-name counts keep apart).
 //
 // EVERY INPUT (`inputs`). Beside the rows, every state the -1 reaches by a
 // command gets its input, stance included, whatever its number: plain normals
@@ -49,7 +53,8 @@
 //   owner    the name typed on the Moves page (roster key commandList.names)
 //   label    the controller header's text: `[State -1, Kung Fu Palm]`, or the
 //            whole header when it has no comma and is not a number
-//            (`[State Scramble Dash]`). A label the character uses for 3 or
+//            (`[State Scramble Dash]`), less a leading state number and its
+//            colon or space (`[State -1: Kung Fu Palm]`). A label the character uses for 3 or
 //            more different target states is copy-pasted template text, never
 //            a name; so is KFM's "Kung Fu ..." in a character that is not KFM.
 //   command  the command's name (`"レイスピン"`, `"Fireball"`; `QCF_x` is not one)
@@ -673,8 +678,10 @@
   // A line the parser cannot read falls back to commandsOfLine.
   function commandsOfExpr(n) {
     if (!n) return [];
-    if (n.t === 'and') return [...commandsOfExpr(n.a), ...commandsOfExpr(n.b)];
-    if (n.t === 'or') { const l = commandsOfExpr(n.a); return l.length ? l : commandsOfExpr(n.b); }
+    // a single `&` / `|` between comparisons (0 or 1 each) is the same as `&&` / `||`:
+    // Lucifer's .cmd writes `Var(59) = 0 & command = "6426c" & statetype != A`
+    if (n.t === 'and' || (n.t === 'bit' && n.o === '&')) return [...commandsOfExpr(n.a), ...commandsOfExpr(n.b)];
+    if (n.t === 'or' || (n.t === 'bit' && n.o === '|')) { const l = commandsOfExpr(n.a); return l.length ? l : commandsOfExpr(n.b); }
     if (n.t === 'cmp' && n.o === '=') {
       const isCmd = (x) => x && x.t === 'unk' && x.id === 'command' && !x.args;
       if (isCmd(n.a) && n.b && n.b.t === 'str') return [n.b.v];
@@ -715,6 +722,15 @@
       s = args[2].trim();
     }
     return s;
+  }
+  // The most power a block's trigger lines ask for (`power >= 1000`, `power > 999`) -> number | 0
+  function powerAsked(lines) {
+    let most = 0;
+    for (const l of lines || []) {
+      const re = /\bpower\s*(>=|>)\s*(\d+)/gi;
+      for (let m; (m = re.exec(String(l).replace(/;.*$/, '')));) most = Math.max(most, Number(m[2]) + (m[1] === '>' ? 1 : 0));
+    }
+    return most;
   }
   const aiOn = (expr) => /\bailevel\b/i.test(expr) && !/!\s*ailevel\b|\bailevel\s*(?:=|<=)\s*0\b|\bailevel\s*<\s*1\b/i.test(expr);
 
@@ -935,13 +951,18 @@
         const asks = commandsFor([x.cond]);
         addInput(x.state, (asks && combineCommands(asks.map(pickDef))) || conv, stance, sc);
       }
-      const rowStates = tg.primary.filter((v) => v >= 200 && v < 5000);
+      const rowStates = tg.primary.filter((v) => v >= 200);
       if (!rowStates.length) continue;
       // header text: `[State -1, Kung Fu Palm]` -> label; `[State Scramble Dash]` -> the whole text
-      // (a stray Shift-JIS lead byte or full-width space after the text is not part of it)
-      const label = decodeText(sc.label ? sc.label : (/^-?\d+$/.test(sc.tag) ? '' : sc.tag)).replace(/[\uFFFD\u3000]+/g, ' ').trim();
+      // (a stray Shift-JIS lead byte or full-width space after the text is not part of it);
+      // `[State -1: Kung Fu Palm]` (a colon for the comma, as Akiha's .cmd writes them) and
+      // `[State -1 Kung Fu Palm]` (no mark at all, Ryuko's) -> the text after the number,
+      // never "-1: Kung Fu Palm" or "-1 Kung Fu Palm"
+      const colon = /^-?\d+(?:[ \t]*:|[ \t]+)/.exec(sc.tag);
+      const label = decodeText(sc.label ? sc.label : (/^-?\d+$/.test(sc.tag) ? '' : colon ? sc.tag.slice(colon[0].length) : sc.tag)).replace(/[\uFFFD\u3000]+/g, ' ').trim();
       const ws = withStance(conv, stance);
-      for (const v of rowStates) blocks.push({ v, sc, used, conv, stance, glyphs: ws.glyphs, bare: ws.bare, label, comment: commentAt(sc.file, sc.line) });
+      const power = powerAsked(lines);
+      for (const v of rowStates) blocks.push({ v, sc, used, conv, stance, glyphs: ws.glyphs, bare: ws.bare, label, comment: commentAt(sc.file, sc.line), power });
     }
     // PROXIMITY's twin: the next block on the same input and stance with no
     // distance of its own is the other one (a close block first, the plain far one after it)
@@ -960,11 +981,14 @@
     if (o.cancels) { try { cancels = typeof o.cancelsOf === 'function' ? o.cancelsOf(parsed, commandsFor) : []; } catch (e) { cancels = []; } }
     // a character with her own list: nothing is generated, but the page still gets every input
     if (own) return { own, rows: [], text: '', notes: [], inputs: [...inputs.values()], cancels };
-    // template text: a label (or comment) the character writes for 3+ different states
+    // template text: a label (or comment) the character writes for 3+ different states.
+    // A row under 5000 counts the blocks under 5000 only, so the 5000+ rows (listed
+    // since 2026-11-29) never change the name an earlier row was given; a 5000+ row counts all.
     const reuse = (pick) => {
-      const m = new Map();
-      for (const b of blocks) { const k = pick(b).trim().toLowerCase(); if (!k) continue; if (!m.has(k)) m.set(k, new Set()); m.get(k).add(b.v); }
-      return (s) => !!s && (m.get(s.trim().toLowerCase()) || new Set()).size >= 3;
+      const low = new Map(), all = new Map();
+      const add = (m, k, v) => { if (!m.has(k)) m.set(k, new Set()); m.get(k).add(v); };
+      for (const b of blocks) { const k = pick(b).trim().toLowerCase(); if (!k) continue; add(all, k, b.v); if (b.v < 5000) add(low, k, b.v); }
+      return (s, v) => !!s && ((v < 5000 ? low : all).get(s.trim().toLowerCase()) || new Set()).size >= 3;
     };
     const labelTemplate = reuse((b) => b.label), commentTemplate = reuse((b) => b.comment);
     const info = /^[ \t]*(?:name|displayname)[ \t]*=[ \t]*"?([^"\r\n;]*)/gim;
@@ -972,6 +996,19 @@
     for (let m; (m = info.exec(defText));) if (/kung ?fu/i.test(m[1])) isKfm = true;
     const kfmTemplate = (s) => !isKfm && /\bkung ?fu\b/i.test(s);
 
+    // 5000 and up: the number tells nothing (Lucifer's supers are 7400-7600, Gen's 13000s,
+    // the CvS template's 1251125), so the block tells. Asks for a full bar or more
+    // (power >= 1000): super. A motion: special. Else the command-normal rule
+    // (uniqueAttack). In 5000-5999, the engine's get-hit states, only a motion:
+    // a button press there is a roll or a recovery (a+b -> 5220, x+a -> 5200,
+    // CvS's air recovery asks for power and is still no super).
+    const groupOf = (v, b) => {
+      if (v < 5000) return v >= 3000 ? 'super' : v >= 1000 ? 'special' : 'other';
+      const motion = !!(b.conv && b.conv.steps.length >= 2);
+      if (v < 6000 && !motion) return null;
+      if (b.power >= 1000) return 'super';
+      return motion ? 'special' : 'other';
+    };
     const byState = new Map();
     for (const b of blocks) {
       if (!byState.has(b.v)) byState.set(b.v, []);
@@ -979,12 +1016,19 @@
     }
     const ownerNames = (o.names && typeof o.names === 'object') ? o.names : {};
     const hidden = new Set((Array.isArray(o.hidden) ? o.hidden : []).map(Number));
-    const okLabel = (s) => descriptive(s) && !labelTemplate(s) && !kfmTemplate(s);
-    const okComment = (s) => descriptive(s) && !commentTemplate(s) && !kfmTemplate(s);
+    const okLabel = (s, v) => descriptive(s) && !labelTemplate(s, v) && !kfmTemplate(s);
+    const okComment = (s, v) => descriptive(s) && !commentTemplate(s, v) && !kfmTemplate(s);
     const cmdNameOf = (bs) => bs.flatMap((b) => b.used.map((c) => decodeText(c.name))).find((s) => descriptive(s) && !/^hold/i.test(s)) || '';
     // a command name several moves share (one command, a move per situation) names none of them
-    const cmdStates = new Map();
-    for (const [v, bs] of byState) { const n = cmdNameOf(bs).toLowerCase(); if (n) cmdStates.set(n, (cmdStates.get(n) || 0) + 1); }
+    // (counted the same way as the template text: under 5000 among themselves, 5000+ among all)
+    const cmdLow = new Map(), cmdAll = new Map();
+    for (const [v, bs] of byState) {
+      const n = cmdNameOf(bs).toLowerCase();
+      if (!n) continue;
+      cmdAll.set(n, (cmdAll.get(n) || 0) + 1);
+      if (v < 5000) cmdLow.set(n, (cmdLow.get(n) || 0) + 1);
+    }
+    const cmdStates = (n, v) => (v < 5000 ? cmdLow : cmdAll).get(n) || 0;
     const noEx = (s) => String(s).replace(/ex/gi, '').trim();
     // the readme's move lines, read only when some row has no name the stock menu prints
     let readme = null;
@@ -999,15 +1043,15 @@
       const first = bs[0];
       // by the state number alone: KOF-style EX specials at 2000+ cost a stock
       // like a super, so the power a trigger asks for cannot tell them apart
-      const group = v >= 3000 ? 'super' : v >= 1000 ? 'special' : 'other';
-      if (group === 'other' && !uniqueAttack(first.conv, first.stance)) continue;
-      const lab = bs.map((b) => b.label).find(okLabel) || '';
+      const group = groupOf(v, first);
+      if (!group || (group === 'other' && !uniqueAttack(first.conv, first.stance))) continue;
+      const lab = bs.map((b) => b.label).find((s) => okLabel(s, v)) || '';
       const cmdName = cmdNameOf(bs);
       const sd = statedefComment(v);
       // the blocks' own comments, shortest first (a cancel version's comment is
       // the move's name plus more); the target statedef's only when they have none
-      const own = [...new Set(bs.map((b) => b.comment))].filter(okComment).sort((a, b) => [...a].length - [...b].length);
-      const comments = own.length ? own : (okComment(sd) ? [sd] : []);
+      const own = [...new Set(bs.map((b) => b.comment))].filter((s) => okComment(s, v)).sort((a, b) => [...a].length - [...b].length);
+      const comments = own.length ? own : (okComment(sd, v) ? [sd] : []);
       // the shortest comment that spells the command name out (ブレス -> ダイヤモンドブレス, EX aside)
       const fuller = cmdName && [...noEx(cmdName)].length >= 2 ? comments.find((c) => noEx(c).includes(noEx(cmdName))) : '';
       const raw = { label: first.label || null, command: first.used.map((c) => decodeText(c.name)).join(' + '), comment: first.comment || sd || null };
@@ -1023,7 +1067,7 @@
       const cands = [];
       if (lab) cands.push([lab, 'label']);
       if (cmdName && fuller) cands.push([fuller, 'comment']);
-      if (cmdName && !((cmdStates.get(cmdName.toLowerCase()) || 0) > 1 && comments.length)) cands.push([cmdName, 'command']);
+      if (cmdName && !(cmdStates(cmdName.toLowerCase(), v) > 1 && comments.length)) cands.push([cmdName, 'command']);
       for (const c of comments) cands.push([c, 'comment']);
       if (cmdName) cands.push([cmdName, 'command']);
       // the readme, last: only when nothing in the code names the move in a way the stock menu prints

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,8 +86,92 @@ func stuck(err error) {
 		"then start Mugen Studio again. It puts the old version back first.", err)
 }
 
-// applyAfterClose runs once the window has closed for "Restart to update".
-// It never returns.
+// THE SWAP RUNS IN A FRESH PROCESS, NOT IN THE ONE THAT HAD THE WINDOW.
+//
+// 2.5.1.1 -> 2.5.2 failed at B every time ("app is in use (Access is
+// denied.)"): the window's msedgewebview2.exe processes keep
+// app/webview-data open for as long as the process that made them lives,
+// w.Destroy() or not, so app/ could never be renamed by that process. A
+// normal start never hit it because it swaps before any webview exists. So
+// "Restart to update" now starts a second copy of this launcher
+// (--apply-after-close) and exits; that one waits until this process is
+// gone - its webview processes leave with it - and swaps from there.
+//
+// The wait is on a pipe, not a process id: the new process holds the read
+// end of its stdin and this one the only write end, which Windows closes
+// when this process ends, however it ends. No id that could be reused.
+
+// handoffPipe is the write end of the swapper's stdin. Kept reachable so
+// the GC never closes it early: it must close only when this process ends.
+var handoffPipe io.WriteCloser
+
+// afterCloseForUpdate runs once the window has closed and the server has
+// stopped for "Restart to update". It hands the swap to a fresh launcher,
+// or, if that cannot be started, swaps here as before. It never returns.
+func afterCloseForUpdate(here string) {
+	o := updateOptions(here)
+	cmd := exec.Command(filepath.Join(here, update.LauncherEx), "--apply-after-close")
+	cmd.Dir = here
+	w, err := cmd.StdinPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		o.Log("restart to update: could not start the swapper (%v): swapping in this process", err)
+		applyAfterClose(here)
+	}
+	handoffPipe = w
+	o.Log("restart to update: handed to process %d", cmd.Process.Pid)
+	os.Exit(0)
+}
+
+// parentGoneWait is how long the swapper waits for the window's process to
+// end before it tries anyway (B then waits its own 20 s and, if app/ is
+// still held, gives up with nothing changed).
+var parentGoneWait = 60 * time.Second
+
+// applyFromHandoff is the --apply-after-close process: no window, no server.
+// It takes the folder's lock over from the process that started it, waits
+// for that process to end, and swaps. It never returns.
+func applyFromHandoff(exe string) {
+	here := filepath.Dir(exe)
+	if !update.IsPortable(here) {
+		os.Exit(0)
+	}
+	claimEarly(here, true)
+	o := updateOptions(here)
+	if !waitWriterGone(os.Stdin, parentGoneWait) {
+		o.Log("restart to update: the window's process was still there after %v, trying anyway", parentGoneWait)
+	}
+	// Whatever an earlier launch left is finished first, as at any start.
+	if _, err := update.Recover(here, false, o); err != nil {
+		o.Log("recover: %v", err)
+		if update.Pending(here) {
+			stuck(err)
+		}
+	}
+	applyAfterClose(here)
+}
+
+// waitWriterGone reads r to EOF, which comes when every write end of the
+// pipe has closed: here, when the process that started this one has ended.
+// False when that took longer than limit.
+func waitWriterGone(r io.Reader, limit time.Duration) bool {
+	gone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, r)
+		close(gone)
+	}()
+	select {
+	case <-gone:
+		return true
+	case <-time.After(limit):
+		return false
+	}
+}
+
+// applyAfterClose swaps the staged update in and starts the result. It
+// never returns.
 func applyAfterClose(here string) {
 	o := updateOptions(here)
 	out, err := update.Run(here, o)

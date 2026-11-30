@@ -66,6 +66,12 @@ function rosterInView() { return !!ROSTER_IN_VIEW; }
 // harmless: the next save replaces it.
 const pauseMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 function writeRoster(roster) {
+  // A build that leaves characters out reads a cut copy of the roster
+  //
+  if (LEFT_OUT_VIEW) {
+    console.warn('roster.json not saved: a build is leaving characters out (compile check), and what it reads is its own copy');
+    return;
+  }
   const tmp = ROSTER_PATH + '.tmp';
   try {
     fs.writeFileSync(tmp, JSON.stringify(roster, null, 2) + '\n');
@@ -1282,14 +1288,38 @@ function viewFiles(view, roster) {
 // Returns { roster, generated, index } where index maps
 // vpath -> absolutePath (or null when the file comes from `generated`).
 // In a build open read-only, the match view above.
+//
+// opts.leaveOut: the characters (mountAs) the compile check says this build's
+// engine cannot load (compilecheck.js). The build is made from a COPY of the
+// roster with each of them an unused cell, and every reader during it gets
+// that copy (withLeftOut), so nothing in the build can load them. roster.json
+// itself is never written for it.
 function build(opts = {}) {
   if (layout.readOnly) {
     const view = externalView();
     const roster = viewRoster(readRoster(), view.match);
+    const prev = ROSTER_IN_VIEW;
     ROSTER_IN_VIEW = roster;
-    try { return assemble(opts, roster, view); } finally { ROSTER_IN_VIEW = null; }
+    try { return assemble(opts, roster, view); } finally { ROSTER_IN_VIEW = prev; }
   }
+  if (opts.leaveOut && opts.leaveOut.length) return withLeftOut(opts.leaveOut, () => assemble(opts, readRoster(), null));
   return assemble(opts, readRoster(), null);
+}
+
+// RUN fn WITH THE COMPILE CHECK'S CUT OF THE ROSTER: every readRoster() inside
+// answers the copy compilecheck.leftOutRoster makes (the left-out characters'
+// cells unused cells), and writeRoster() refuses to save it (LEFT_OUT_VIEW),
+// so a reader three calls down that saves what it read cannot put the cut into
+// roster.json. Synchronous fn only. Nested calls keep the outer view.
+let LEFT_OUT_VIEW = false;
+function withLeftOut(leaveOut, fn) {
+  if (!leaveOut || !leaveOut.length) return fn();
+  if (LEFT_OUT_VIEW) return fn();
+  const cut = require('./compilecheck.js').leftOutRoster(readRoster(), leaveOut);
+  const prev = ROSTER_IN_VIEW;
+  ROSTER_IN_VIEW = cut;
+  LEFT_OUT_VIEW = true;
+  try { return fn(); } finally { ROSTER_IN_VIEW = prev; LEFT_OUT_VIEW = false; }
 }
 
 // `view`: a build open read-only (externalView), or null.
@@ -1409,13 +1439,22 @@ function assemble(opts, roster, view) {
   // player's team size; in a build whose add004 tag system is on, a human side
   // also drives the partner it tags in. The desktop export ships this same text.
   // Not when the Mods tab switched it off ('team-play').
+  // Whether add004's tag is on (teamplay.add004TagForBuild: the motif folder's
+  // copy of the common states first, the one characters run) is asked once,
+  // outside the add-on: the online mod's match mode reads it too (Tag plays
+  // as Simul in such a build, queuemode.hookLua), with team play on or off.
+  let add004Tag = false;
+  try {
+    const a = require('./teamplay').add004TagForBuild(roster);
+    add004Tag = !!a.tag;
+    if (a.disagree) console.warn('add004: ' + a.file + ' has the tag switch ' + (a.tag ? 'on' : 'off') + ', data/build.cns has it ' + (a.tag ? 'off' : 'on') + ' - the motif copy wins (characters run it)');
+  } catch (e) {
+    console.warn('add004 tag check failed:', e.message);
+  }
   try {
     if (addOnOn(roster, 'team-play')) {
       const teamplay = require('./teamplay');
-      const bi = require('./buildimport');
-      const statesFile = bi.buildStates() ? bi.buildStatesPath() : null;
-      const tag = teamplay.add004TagForBundle(statesFile);
-      generated[teamplay.TEAM_PLAY_VPATH] = Buffer.from(teamplay.teamPlayLua({ add004Tag: tag.tag, v2: !!process.env.IKEMEN_V2 }), 'latin1');
+      generated[teamplay.TEAM_PLAY_VPATH] = Buffer.from(teamplay.teamPlayLua({ add004Tag, v2: !!process.env.IKEMEN_V2 }), 'latin1');
     }
   } catch (e) {
     console.warn('team play mod generation failed:', e.message);
@@ -1681,16 +1720,29 @@ function assemble(opts, roster, view) {
   // (`.key` / `.keycode` lines that differ from 1.0's defaults) as the
   // `.action` lines that engine reads (motifcompat.keyActions); its
   //
+  // And, for ANY engine (V1 too: upstream's check), a pack whose background
+  // layer has an empty `trans =`, which makes the engine drop that screen's
+  // whole background (motifcompat.emptyBgTrans; Mugen Fighting Grid
+  // Bloodlines' black title and select screens).
   const motifCompat = require('./motifcompat.js');
-  let needsPauseMargins = false, needsSideSelect = false, needsPauseMovelist = false, needsKeyActions = false, needsRematchInfo = false;
+  let needsPauseMargins = false, needsSideSelect = false, needsPauseMovelist = false, needsKeyActions = false, needsRematchInfo = false, needsEmptyBgTrans = false;
+  // studioBox: the screenpack is the Studio's own WebMUGEN one, the file in
+  // release-v2 (not a project's or a theme's copy of ikemen1, which keeps its
+  //
+  let studioBox = false;
   const needsCompat = (() => {
     const name = roster.motif || DEFAULT_MOTIF;
     const want = String(name).toLowerCase();
     const k = map.has(name) ? name : [...map.keys()].find((x) => x.toLowerCase() === want);
     const p = k ? map.get(k) : null;
     if (!p || typeof p !== 'string') return false;
+    if (process.env.IKEMEN_V2) {
+      const rel = path.relative(layout.dir('release-v2'), p);
+      studioBox = !!rel && !rel.startsWith('..') && !path.isAbsolute(rel) && /^data[\\/]ikemen1[\\/]system\.def$/i.test(rel);
+    }
     try {
       const t = fs.readFileSync(p, 'latin1');
+      needsEmptyBgTrans = motifCompat.needsEmptyBgTrans(t);
       needsKeyActions = !!process.env.IKEMEN_V2 && motifCompat.needsKeyActions(t);
       needsPauseMargins = !!process.env.IKEMEN_V2 && motifCompat.needsPauseMargins(t);
       needsPauseMovelist = !!process.env.IKEMEN_V2 && motifCompat.needsPauseMovelist(t);
@@ -1704,7 +1756,7 @@ function assemble(opts, roster, view) {
   // name, so without it the engine's screenpack was never regenerated and the
   // box said what the file said - "(v1.9)" in the 2.0 itch cut.
   if (roster.titleMusic || roster.selectMusic || wantOnlineName || logoDef || (lifebarMix && lifebarMix.fightKey) || needsCompat || view
-    || roster.siteVersion || needsPauseMargins || needsSideSelect || needsPauseMovelist || needsKeyActions || needsRematchInfo) {
+    || roster.siteVersion || studioBox || needsPauseMargins || needsSideSelect || needsPauseMovelist || needsKeyActions || needsRematchInfo || needsEmptyBgTrans) {
     // The motif config.ini names, matched without regard to case (a roster's
     // `data/<name>/system.def` may be spelled differently from the file on
     // disk, which is how the map is keyed). Never a different motif: a fight
@@ -1715,6 +1767,7 @@ function assemble(opts, roster, view) {
     const abs = motif ? map.get(motif) : null;
     if (abs) {
       let def = fs.readFileSync(abs, 'latin1');
+      if (needsEmptyBgTrans) def = motifCompat.emptyBgTrans(def);
       const set = (key, file) => {
         if (!file) return;
         const re = new RegExp('^(\\s*' + key + '\\s*=)[^\\r\\n]*', 'mi');
@@ -1801,11 +1854,27 @@ function assemble(opts, roster, view) {
       // [Infobox Text] - the F1 box - opens with "Welcome to <title>! (<version>)".
       // The version is stamped from roster.siteVersion so it can never lag the
       // boot page again: v1.9 was cut with the file still saying v1.8. A blank
-      // siteVersion (kit, tester copies) leaves the line alone - make-kit
-      // rewrites the whole block for the kit. First match only; `[ \t]*` and
+      // siteVersion (every bundle but the owner's) leaves the line alone: the
+      // default's own release number (infobox.js). First match only; `[ \t]*` and
       // `[^\r\n(]*` keep it on one CRLF line (see the sentinel note above).
-      if (roster.siteVersion) {
-        def = def.replace(/^([ \t]*Welcome to [^\r\n(]*\()v?\d[^)\r\n]*(\))/mi, (m, a, b) => a + roster.siteVersion + b);
+      //
+      // THE STUDIO'S OWN SCREENPACK (studioBox) gets its whole block from
+      // infobox.js first: the bundle's own text (roster.infoboxText, Theme tab
+      // > F1 box text) made safe for the engine, else the WebMUGEN default.
+      // Its version is stamped only into the default: a bundle's own text is
+      // shown as it was written. Any other screenpack keeps its own box.
+      let ownBox = false;
+      if (studioBox) {
+        const IB = require('./infobox.js');
+        const box = IB.textFor(roster);
+        ownBox = !box.usedDefault;
+        def = IB.setBlock(def, box.text);
+      }
+      if (roster.siteVersion && !ownBox) {
+        // The version held to what the box can take (infobox.js: no ; # " % ` or
+        // backslash, printable ASCII, and no ')' to close the brackets early).
+        const ver = String(roster.siteVersion).replace(/[;#"%`\\)\r\n]/g, '').replace(/[^\x20-\x7e]/g, '');
+        def = def.replace(/^([ \t]*Welcome to [^\r\n(]*\()v?\d[^)\r\n]*(\))/mi, (m, a, b) => a + ver + b);
       }
       // A build open read-only: its screenpack's select= names the build's
       // own roster file - the whole roster, none of it in the view - so the
@@ -2107,21 +2176,21 @@ main.onlineNames = main.onlineNames or { p1 = nil, p2 = nil }
 -- the fight and then surfaces only on pause, out in the pillarbox bars -
 -- which was the original bug. The Scene Viewer never hit this because it
 -- centers everything, and the band center and full-width center coincide.
-local npW, npH, npX1, npX2, npY
+local npW, npH, npBandW, npMargin
 local function npGeom()
 	if npW then return end
 	npW = (motif and motif.info and motif.info.localcoord and motif.info.localcoord[1]) or 320
 	npH = (motif and motif.info and motif.info.localcoord and motif.info.localcoord[2]) or 240
-	local bandW = npH * 4 / 3
-	local margin = (npW - bandW) / 2   -- 0 on a 4:3 motif
-	-- fight.def [Name] draws p1 at x=13 of 1280 through the FULL-width mapping;
-	-- 13/1280 = 0.0102 converted into the band puts the plate under the name.
-	npX1 = margin + bandW * 0.012
-	npX2 = npW - margin - bandW * 0.012
-	-- The rendered name occupies ~111-130 in a 720-tall localcoord (measured
-	-- off a live frame - [Name] p1.pos y=145 is NOT the text top; the lifebar
-	-- applies its own offset). 0.185 clears the name's bottom by ~3 units.
-	npY = math.floor(npH * 0.185 + 0.5)
+	npBandW = npH * 4 / 3
+	npMargin = (npW - npBandW) / 2   -- 0 on a 4:3 motif
+	-- A plate's spot is a % of the HUD's frame (the page's name plate
+	-- settings, tenths of a percent on the wire): hudGeom() below turns it
+	-- into these Lua units the way the engine fits the life bars. The
+	-- built-in spot is 1.2 % / 24.5 %: fight.def [Name] draws p1 at x=13 of
+	-- 1280, and the rendered name ends ~20 % down the fight screen (measured
+	-- off live 4:3 and 16:9 frames, 2026-11-29); 24.5 % puts the plate's
+	-- baseline ~4.5 % under it, the same spot the old 18.5 % of a 4:3 picture
+	-- gave (a 1280x720 fight screen fills only the top 75 % of a 4:3 match).
 end
 
 -- Borrow the LIFEBAR'S OWN name font (fight.def font3) so the plate reads as
@@ -2164,7 +2233,7 @@ do
 	if not ok then npFont = nil end
 	print('[online] name plates in ' .. npFontName .. (npFont ~= nil and '' or ' (not loaded)'))
 end
-local function npSprite(key, align, r, g, b)
+local function npSprite(key)
 	local s = npSprites[key]
 	if s then return s end
 	if npFont == nil then return nil end
@@ -2172,21 +2241,128 @@ local function npSprite(key, align, r, g, b)
 	-- Font BEFORE window: SetWindow branches on fnt.Type for its scissor Y,
 	-- so setting the font afterwards would leave a stale window.
 	textImgSetFont(t, npFont)
-	textImgSetAlign(t, align)
-	textImgSetColor(t, r, g, b)
 	-- localcoord FIRST: SetPos/SetScale bake localScale in, and without this
 	-- a sprite defaults to the engine's native 320x240 space and lands off
 	-- screen. Same trap the Scene Viewer hit on V2.
 	textImgSetLocalcoord(t, npW, npH)
 	textImgSetScale(t, 1, 1)
 	textImgSetWindow(t, 0, 0, npW, npH)
-	s = { ti = t, last = nil }
+	-- gen/a: which look and which alpha this sprite was last set to, so
+	-- align, scale and color are set once per change, never per frame.
+	s = { ti = t, last = nil, gen = -1, a = -1 }
 	npSprites[key] = s
 	return s
 end
 
-local function npDraw(key, str, x, y, align, r, g, b)
-	local s = npSprite(key, align, r, g, b)
+-- THE PLATES' LOOK: the np= key on line 4 (the page's Name plates settings,
+-- public/ikemen/nameplates-core.js has the wire format), or the built-in look
+-- below when the page sends none. LOCAL DISPLAY DATA only: each peer and each
+-- watcher can have a different one, and nothing here feeds flow, counting or
+-- reporting. Parsed once per CHANGE of line 4 (npPlateSeen), never per frame.
+-- The built-in look MUST equal nameplates-core.js BUILT_IN (DEFAULTS in a
+-- 1v1): the page leaves np= out when its look resolves to exactly this.
+local pShow, pBars = true, true
+local pX1, pY1, pA1, pX2, pY2, pA2 = 12, 245, 1, 988, 245, -1
+local pScale, pAlpha = 1, 100
+local pR1, pG1, pB1, pR2, pG2, pB2 = 90, 170, 255, 255, 150, 40
+local pEdge = 0               -- 0 none, 1 shadow, 2 outline
+local pFadeTo, pFadeAfter = 30, 180   -- % and frames of fight; 100 = no fade
+local pGen = 0
+local npPlateSeen = nil
+local function plateDefaults()
+	pShow, pBars = true, true
+	pX1, pY1, pA1, pX2, pY2, pA2 = 12, 245, 1, 988, 245, -1
+	pScale, pAlpha = 1, 100
+	pR1, pG1, pB1, pR2, pG2, pB2 = 90, 170, 255, 255, 150, 40
+	pEdge = 0
+	pFadeTo, pFadeAfter = 30, 180
+end
+local function plateNum(s, lo, hi, dflt)
+	local n = tonumber(s)
+	if n == nil then return dflt end
+	if n < lo then return lo end
+	if n > hi then return hi end
+	return n
+end
+local function plateHex(h)
+	if h == nil or not h:match('^%x%x%x%x%x%x$') then return nil end
+	return tonumber(h:sub(1, 2), 16), tonumber(h:sub(3, 4), 16), tonumber(h:sub(5, 6), 16)
+end
+local function plateApply(v)
+	plateDefaults()
+	if v ~= nil then
+		local f = {}
+		for part in (v .. ','):gmatch('([^,]*),') do f[#f + 1] = part end
+		-- an unknown version or a short line: the built-in look, never a guess
+		if #f >= 16 and f[1] == '1' then
+			pShow = f[2] ~= '0'
+			pX1 = plateNum(f[3], 0, 1000, 12); pY1 = plateNum(f[4], 0, 1000, 245)
+			pA1 = (f[5] == 'R') and -1 or 1
+			pX2 = plateNum(f[6], 0, 1000, 988); pY2 = plateNum(f[7], 0, 1000, 245)
+			pA2 = (f[8] == 'L') and 1 or -1
+			pScale = plateNum(f[9], 50, 200, 100) / 100
+			pAlpha = plateNum(f[10], 0, 100, 100)
+			local r, g, b = plateHex(f[11])
+			if r then pR1, pG1, pB1 = r, g, b end
+			r, g, b = plateHex(f[12])
+			if r then pR2, pG2, pB2 = r, g, b end
+			pEdge = (f[13] == 'o') and 2 or ((f[13] == 's') and 1 or 0)
+			pBars = f[14] ~= '0'
+			pFadeTo = plateNum(f[15], 0, 100, 100)
+			pFadeAfter = plateNum(f[16], 0, 36000, 180)
+		end
+	end
+	pGen = pGen + 1
+end
+
+-- THE HUD'S FRAME. A plate's spot is a % of the FIGHT SCREEN (fight.def's
+-- localcoord), fitted into the picture exactly like the life bars are
+-- (FightScreen.setScale in the engine): a wide fight.def shrinks to the
+-- picture's width in a 4:3 match and fills a 16:9 one; a 4:3 fight.def
+-- sits in the middle of a 16:9 match. So the plates move with the names in
+-- every aspect (before this they used the 4:3 band only, and a 16:9 match
+-- drew them on top of the names). Size follows the HUD too: 100 % is
+-- today's plate in a 4:3 match with the default 1280x720 fight.def.
+-- Re-read every frame (four Lua -> Go calls, no allocation); the look's
+-- sprites re-scale only when the result CHANGES (a new stage aspect).
+-- An engine without screenWidth/fightScreenVar: the old 4:3 band.
+local hudGW, hudGH, hudCW, hudCH = -1, -1, -1, -1   -- what the frame was worked out from
+local hudX0, hudK, hudSc, hudLW, hudLH = 0, 1, 1, 320, 240
+local function callHudSize()
+	return screenWidth(), screenHeight(), fightScreenVar('info.localcoord.x'), fightScreenVar('info.localcoord.y')
+end
+local function npFitW(sw, sh, dw, dh)   -- the engine's getViewport, width only
+	if sw * dh > sh * dw then return sh * dw / dh end
+	return sw
+end
+local function hudGeom()
+	-- type checks first, so an older engine never raises (and allocates an
+	-- error string) every frame; pcall only for a binding that misbehaves
+	local ok, gw, gh, lw, lh = false, nil, nil, nil, nil
+	if type(screenWidth) == 'function' and type(screenHeight) == 'function' and type(fightScreenVar) == 'function' then
+		ok, gw, gh, lw, lh = pcall(callHudSize)
+	end
+	local old = not ok or type(gw) ~= 'number' or type(gh) ~= 'number' or type(lw) ~= 'number' or type(lh) ~= 'number'
+		or gw <= 0 or gh <= 0 or lw <= 0 or lh <= 0
+	if old then gw, gh, lw, lh = 0, 0, 0, 0 end
+	if gw == hudGW and gh == hudGH and lw == hudCW and lh == hudCH then return end
+	hudGW, hudGH, hudCW, hudCH = gw, gh, lw, lh
+	if old then
+		hudX0, hudK, hudSc, hudLW, hudLH = npMargin, 1, 1, npBandW, npH
+	else
+		local v43 = npFitW(lw, lh, 4, 3)
+		local cs = npFitW(lw, lh, gw, gh) / lw
+		local offX = (v43 - lw * cs) / 2 / cs   -- fightScreen.offsetX
+		hudLW, hudLH = lw, lh
+		hudK = (320 / v43 * cs) * npH / 240      -- Lua units per fight.def unit
+		hudX0 = npMargin + offX * hudK
+		hudSc = hudK * lh / (npH * 0.75)
+	end
+	pGen = pGen + 1
+end
+
+local function npDraw(key, str, x, y, align, r, g, b, a)
+	local s = npSprite(key)
 	if s == nil then return end   -- font failed at load: degrade to no plates
 	-- Only push the string when it CHANGES: this runs every frame, and
 	-- re-setting an identical string just feeds the GC, which on
@@ -2195,8 +2371,75 @@ local function npDraw(key, str, x, y, align, r, g, b)
 		textImgSetText(s.ti, str)
 		s.last = str
 	end
+	-- align and scale once per look; color (and its alpha) once per change
+	-- of either: the fade is a ~30-step ramp and then nothing.
+	if s.gen ~= pGen then
+		textImgSetAlign(s.ti, align)
+		textImgSetScale(s.ti, pScale * hudSc, pScale * hudSc)
+		s.gen = pGen
+		s.a = -1
+	end
+	if s.a ~= a then
+		textImgSetColor(s.ti, r, g, b, a)
+		s.a = a
+	end
 	textImgSetPos(s.ti, x, y)
 	textImgDraw(s.ti)
+end
+
+-- EDGE: black copies of the name under it. shadow = one at (+2,+2), outline =
+-- four at (+-2,0),(0,+-2), all times the plate's scale. Each copy is its own
+-- text sprite made once (npSprite caches by key), so an edge costs draws,
+-- never allocation. Hoisted tables, read only.
+local EDGE_KEYS = { { 'p1s1' }, { 'p1o1', 'p1o2', 'p1o3', 'p1o4' } }
+local EDGE_KEYS2 = { { 'p2s1' }, { 'p2o1', 'p2o2', 'p2o3', 'p2o4' } }
+local EDGE_OFF = { { { 2, 2 } }, { { -2, 0 }, { 2, 0 }, { 0, -2 }, { 0, 2 } } }
+local function plateSide(side, str, x, y, align, r, g, b, a)
+	if pEdge > 0 then
+		local keys = (side == 1) and EDGE_KEYS[pEdge] or EDGE_KEYS2[pEdge]
+		local offs = EDGE_OFF[pEdge]
+		for i = 1, #keys do
+			npDraw(keys[i], str, x + offs[i][1] * pScale * hudSc, y + offs[i][2] * pScale * hudSc, align, 0, 0, 0, a)
+		end
+	end
+	npDraw((side == 1) and 'p1' or 'p2', str, x, y, align, r, g, b, a)
+end
+
+-- The plate's alpha this frame (0-255): its opacity, times the fade. The fade
+-- runs on timeElapsed(), the ROUND CLOCK: it starts at FIGHT (roundTime() =
+-- sys.tickCount starts at the round's reset, so it would count the intro),
+-- it is lockstep state that rollback restores, and it stops in a super pause.
+-- Full again at each round start (the clock resets) and once the round is
+-- decided (roundState 3 and 4). No Lua counter.
+-- Hoisted pcall targets (the per-frame rules below): an engine without one of
+-- these calls just keeps the plates full and shown.
+local function callElapsed() return timeElapsed() end
+-- An engine where one of these raises (the retired v1 wasm has no
+-- isAsserted and no gameVar('superpausetime')) drops that rule for the
+-- session after the first failure: never an error string per frame.
+local hudHideOk, elapsedOk = true, true
+-- "Hide during supers and intros": a super pause (gameVar superpausetime =
+-- sys.supertime), or anything that hides the life bars - AssertSpecial
+-- nobardisplay (a global flag, no player needed) and gameVar hidebars
+-- (lifebarHide or a dialogue hiding the bars). Intros need nothing: the hook
+-- draws only from roundState 2 (FIGHT) on. Lua -> Go only, no JS crossing.
+local function callHudHidden()
+	if gameVar('superpausetime') > 0 then return true end
+	if isAsserted('nobardisplay') then return true end
+	return gameVar('hidebars') == true
+end
+local function plateAlpha(rs)
+	local f = 1
+	if elapsedOk and pFadeTo < 100 and rs == 2 then
+		local okT, te = pcall(callElapsed)
+		if not okT then elapsedOk = false end
+		if okT and te ~= nil and te > pFadeAfter then
+			local k = (te - pFadeAfter) / 30
+			if k > 1 then k = 1 end
+			f = 1 + (pFadeTo / 100 - 1) * k
+		end
+	end
+	return math.floor(255 * pAlpha / 100 * f + 0.5)
 end
 
 -- PER-FRAME DISCIPLINE (field-hit 2026-08-11): these hooks run on EVERY
@@ -2286,12 +2529,13 @@ local npStatus = ''
 local npLastPoll = -1
 
 -- LINE CONTRACT for netOnlineNames() - read this before adding a field:
---   1 p1 name   2 p2 name   3 pairing token   4 local ranked status
+--   1 p1 name   2 p2 name   3 pairing token   4 local display data (ranked status, np=)
 --
 -- Lines 1-3 are SHARED TRUTH: byte-identical on both peers, so they may drive
 -- flow, counting and reporting. Line 4 is LOCAL DISPLAY DATA (this player's own
--- rating/tier, which the other peer never sees the same way) and must NEVER
--- influence flow, counting or reporting - only what is drawn.
+-- rating/tier, which the other peer never sees the same way, and np=, this
+-- page's name plate look) and must NEVER influence flow, counting or
+-- reporting - only what is drawn.
 --
 -- The token capture is [^\\n]* and not (.*) on purpose: a greedy tail swallows
 -- line 4 into npToken, so every latch keyed on the token would reset the
@@ -2453,9 +2697,23 @@ hook.add('loop', 'onlinenames', function()
 	-- string literal, which kills the whole engine at boot with
 	-- "unterminated string" (field-hit 2026-08-10).
 	pollPairing()
-	if npP1 then
-		npDraw('p1', npP1, npX1, npY, 1, 90, 170, 255)      -- left,  blue
-		npDraw('p2', npP2, npX2, npY, -1, 255, 150, 40)     -- right, orange
+	-- The look: re-read only when line 4 CHANGED (Lua strings are interned,
+	-- so this is a pointer compare per frame).
+	if npStatus ~= npPlateSeen then
+		npPlateSeen = npStatus
+		plateApply(rankedStatus('np'))
+	end
+	if npP1 and pShow then
+		if pBars and hudHideOk then
+			local okH, hid = pcall(callHudHidden)
+			if not okH then hudHideOk = false end
+			if okH and hid then return end
+		end
+		local a = plateAlpha(rs)
+		hudGeom()
+		local k = hudK / 1000
+		plateSide(1, npP1, hudX0 + hudLW * pX1 * k, hudLH * pY1 * k, pA1, pR1, pG1, pB1, a)   -- P1, blue by default
+		plateSide(2, npP2, hudX0 + hudLW * pX2 * k, hudLH * pY2 * k, pA2, pR2, pG2, pB2, a)   -- P2, orange by default
 	end
 end)
 
@@ -2698,7 +2956,7 @@ ${process.env.IKEMEN_V2 ? ONLINE_NAME_INPUT_V2 : ONLINE_NAME_INPUT_V1}	-- Trim, 
 	end
 	return nil
 end
-` + require('./queuemode').hookLua()
+` + require('./queuemode').hookLua({ add004Tag })
       // a lobby match plays the lobby's mode (queuemode.js)
       + require('./queuemode').lobbyLua());
   }
@@ -2776,6 +3034,8 @@ end
           if (h.count) charFixes.push({ file: hv, kind: 'mugen-hit-priority', hitdefs: h.count });
           if (h.latches) charFixes.push({ file: hv, kind: 'ai-switch-release', switches: h.latches });
           if (h.commas) charFixes.push({ file: hv, kind: 'stray-comma', commas: h.commas });
+          if (h.junk) charFixes.push({ file: hv, kind: 'stray-bytes', words: h.junk });
+          if (h.compares) charFixes.push({ file: hv, kind: 'flag-compare', compares: h.compares });
         }
         // a source that wears the costume is baked in the build's pal1: the order and the Studio's colors pick it
         const p = fits ? portraitfit.fitFor(mc.charDir, defName, fits, { pictures: layout.dir('portraits'),
@@ -3095,6 +3355,42 @@ end
     console.warn('the bundle\'s mods were not added:', e.message);
   }
 
+  // The web engine's loading barrier on the synced VS screen leave, not on
+  // this page's own load (netbarrier.js): a slower loader no longer quits the
+  // lobby match by itself. After the mods, so a mod's own start.lua gets it
+  // too. Web only: the desktop export has its own deadlines.
+  // Same file, second patch (netinput.js): a netplay sync empties every
+  // command buffer, so a key held through the connect counts the same on both
+  // pages and the two character selects pick the same fighters.
+  if (opts.desktop !== true && !generated['external/script/start.lua']) {
+    const slAbs = map.get('external/script/start.lua');
+    if (slAbs) {
+      let text = null, changed = false;
+      try {
+        text = fs.readFileSync(slAbs, 'latin1');
+      } catch (e) {
+        console.warn('start.lua was not read for the web netplay patches:', e.message);
+      }
+      if (text !== null) {
+        try {
+          const nb = require('./netbarrier').patchStartLua(text);
+          if (nb.patched) { text = nb.text; changed = true; }
+          if (nb.missing.length) console.warn('netbarrier: start.lua has no ' + nb.missing.join(', ') + ' loading gate - a slow loader can still drop online matches there');
+        } catch (e) {
+          console.warn('netbarrier: start.lua was not patched:', e.message);
+        }
+        try {
+          const ni = require('./netinput').patchStartLua(text);
+          if (ni.patched) { text = ni.text; changed = true; }
+          if (ni.missing) console.warn('netinput: start.lua does not end in "return start" - a key held through a netplay connect can still desync the select');
+        } catch (e) {
+          console.warn('netinput: start.lua was not patched:', e.message);
+        }
+        if (changed) generated['external/script/start.lua'] = Buffer.from(text, 'latin1');
+      }
+    }
+  }
+
   // The data/work-shaped files that came from the USER'S OWN folders (their
   // themes, logo, lifebars and mods, or the external build open read-only),
   // by where each file was read from - not by folder name, which a theme can
@@ -3121,7 +3417,7 @@ end
   return { roster, generated, index: map, charFixes, commandListFont, commandListButtons, commandListWords, webFontStandIns, userWork };
 }
 
-module.exports = { buildRulesLine, mountNames, ownsMount, selectPathFor, ROOT, IKEMEN_SRC, ROSTER_PATH, readRoster, rosterInView, writeRoster, backupRoster, build, walkDir, buildSelectDef, buildConfigIni, playersOf, stageKeepFilter, gltfFiles, charKeepFilter, rosteredDefNames,
+module.exports = { withLeftOut, buildRulesLine, mountNames, ownsMount, selectPathFor, ROOT, IKEMEN_SRC, ROSTER_PATH, readRoster, rosterInView, writeRoster, backupRoster, build, walkDir, buildSelectDef, buildConfigIni, playersOf, stageKeepFilter, gltfFiles, charKeepFilter, rosteredDefNames,
   // the gallery's test, for the Mods tab (modmgr.js presentFor)
   rosterHasGiver, rosterHasGalleryPair,
   // hScan's giver/receiver answer under its size@mtime stamp, for the scene

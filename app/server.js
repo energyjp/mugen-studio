@@ -54,8 +54,75 @@ function getVfs() {
   // the screenpack and the match chosen at /api/readonly/match, never the
   // whole build. `web`: this is the browser game (the side select screen,
   // motifcompat.sideSelect).
-  if (!vfs) vfs = vfslib.build({ privateMenu: true, web: true });
+  // leaveOut: the characters the last compile check says the web engine
+  // cannot load (compilecheck.js): Test in Browser leaves them out the way
+  // the website build does. Before a check has finished, nobody.
+  if (!vfs) vfs = vfslib.build({ privateMenu: true, web: true, leaveOut: compileLeftOut() });
   return vfs;
+}
+// THE COMPILE CHECK (compilecheck.js, GRAIL 3.2b2). Runs in a process of its
+// own after the bundle is read (/api/studio), web engine then desktop; the
+// Characters page and E-Select draw its marks from /api/compile-check. When
+// the web engine's answer changes who is left out, Test in Browser's build is
+// made again.
+let compileWebOut = '';
+function compileLeftOut() {
+  try { return require('./compilecheck.js').leftOutNow('web'); } catch (e) { return []; }
+}
+function startCompileCheck() {
+  if (layout.readOnly) return;
+  let CC;
+  try { CC = require('./compilecheck.js'); } catch (e) { return; }
+  if (!startCompileCheck.hooked) {
+    startCompileCheck.hooked = true;
+    CC.onBackground((engine) => {
+      if (engine !== 'web') return;
+      const now = CC.leftOutNow('web').sort().join('|');
+      if (now !== compileWebOut) { compileWebOut = now; invalidateVfs(); }
+    });
+  }
+  setImmediate(() => { try { CC.background(() => vfslib.readRoster()); } catch (e) { console.warn('compile check: ' + (e && e.message || e)); } });
+}
+// An export's check: the characters to leave out and the summary for its
+// notes and log. Never throws: a check that cannot run says so in the summary.
+async function compileCheckFor(engine, roster) {
+  try { return await require('./compilecheck.js').checkRoster(engine, roster); } catch (e) {
+    return { engine, ran: false, problem: 'the compile check failed (' + (e && e.message || e) + ')', leftOut: [], unknown: [] };
+  }
+}
+// THE DESKTOP EXPORT, CHECKED: the roster first (the cache answers what the
+// background check already read), then the copy the export wrote, where it
+// is: its own data/, its screenpack, the files as they ship. A character only
+// the second check refuses (it should never happen: both read the same
+// repaired text) is then left out by exporting once more.
+async function exportDesktopChecked(opts) {
+  const CC = require('./compilecheck.js');
+  const roster = vfslib.readRoster();
+  const pre = await compileCheckFor('desktop', roster);
+  let leave = pre.leftOut.map((x) => x.id);
+  let result = require('./desktop').exportDesktop(Object.assign({}, opts, { leaveOut: leave, compileCheck: pre }));
+  if (!pre.ran) return { result, leave };
+  const cut = CC.leftOutRoster(roster, leave);
+  const mounts = vfslib.mountNames(cut);
+  const chars = require('./compilelayout.js').rosterDefs(cut).map((c) => ({ id: c.id, mount: mounts.get(c.folder) || c.mount, def: c.def }));
+  const post = await CC.checkFolder('desktop', result.dest, chars, roster);
+  const folder = { ran: post.ran, problem: post.problem, checked: post.checked, cached: post.cached, ms: post.ms };
+  const extra = post.leftOut.filter((x) => !leave.includes(x.id));
+  if (extra.length) {
+    leave = leave.concat(extra.map((x) => x.id));
+    const merged = Object.assign({}, pre, { leftOut: pre.leftOut.concat(extra), folder });
+    console.log('desktop: the check of the export folder refused ' + extra.map((x) => x.id).join(', ') + ' as well: exporting again without them');
+    result = require('./desktop').exportDesktop(Object.assign({}, opts, { leaveOut: leave, compileCheck: merged }));
+  } else {
+    if (!post.ran) console.log('desktop: the compile check of the export folder did not run (' + post.problem + '): the build was checked from the bundle only');
+    result.compileCheck = Object.assign({}, pre, { folder });
+  }
+  return { result, leave };
+}
+// The F1 box's default text and limits for the page (infobox.js). A copy
+// without the module still opens: the field is then not offered.
+function infoboxForPage() {
+  try { const IB = require('./infobox.js'); return { text: IB.DEFAULT_TEXT, width: IB.WIDTH, maxLines: IB.MAX_LINES }; } catch (e) { return null; }
 }
 // A TEMP file or folder this server made, removed with the checked delete
 // (lifebars.js rmTree / rmFile): the Node the Studio ships returns from its
@@ -460,14 +527,12 @@ function hostingState() {
     identityUrl: typeof roster.identityUrl === 'string' ? roster.identityUrl : '',
     onlineName: !!roster.onlineName,
     // The mode CASUAL and RANKED play (queuemode.js), and whether this bundle
-    // carries add004's tag, which runs on Simul with teams of three, so the
-    // tab can suggest that.
+    // carries add004's tag, which runs on Simul with teams of three: then
+    // Simul and Tag are one mode there, and the tab shows them as one
+    // (teamplay.add004TagForBuild, the same answer the build and the page get).
     queueMode: require('./queuemode').normalize(roster.queueMode),
     add004Tag: (() => {
-      try {
-        const bi = require('./buildimport');
-        return !!require('./teamplay').add004TagForBundle(bi.buildStates() ? bi.buildStatesPath() : null).tag;
-      } catch (e) { return false; }
+      try { return !!require('./teamplay').add004TagForBuild(roster).tag; } catch (e) { return false; }
     })(),
     identityAvailable: fs.existsSync(path.join(PUBLIC_DIR, 'ikemen', 'identity.js')),
     servedPageHasIdentity: false,
@@ -499,6 +564,9 @@ function hostingState() {
     lobbyLook: require('./lobbylook').normalize(roster.lobbyLook),
     lobbyLookStored: require('./lobbylook').toRoster(roster.lobbyLook),
     lobbyTables: require('./lobbylook').tables(),
+    // The name plates' look (nameplates-core.js): what roster.json keeps for it,
+    // only what differs from the built-in look (null: no key).
+    namePlates: require('./public/ikemen/nameplates-core.js').toRoster(roster.namePlates),
     // The board draws portraits and win poses from leaderboard-art/: the
     // ACTIVE bundle's own folder (layout.LEADERBOARD_ART; for the checkout's
     // Main, the private site's folder beside the program). The Website export
@@ -804,7 +872,11 @@ async function handleApi(req, res, pathname) {
       // and noted why, and the roster is then simply not there. The Node
       // message named a path, not the cure; this names the folder and the cure.
       // Both conditions, or the error goes out as it always has.
-      try { return json(res, 200, Object.assign({}, modlib.studioInfo(), { version: updater.VERSION })); } catch (e) {
+      // infobox: the F1 box's default text and limits (infobox.js), for the
+      // Theme tab's F1 box text field.
+      // the compile check, in the background, once the answer has gone out
+      startCompileCheck();
+      try { return json(res, 200, Object.assign({}, modlib.studioInfo(), { version: updater.VERSION, infobox: infoboxForPage() })); } catch (e) {
         const missingRoster = e && e.code === 'ENOENT' && /roster\.json'?$/i.test(String(e.path || e.message || ''));
         const why = layout.SETTINGS_DIR && (layout.STARTUP_NOTES || []).find((n) => n.kind === 'error' && /^could not make /.test(n.text));
         if (!missingRoster || !why) throw e;
@@ -1297,6 +1369,15 @@ async function handleApi(req, res, pathname) {
     }
     // Whether the RUNNING bundle is an external build open read-only, and
     // where it is. `available` is false when that folder is not there today.
+    // THE COMPILE CHECK'S MARKS (compilecheck.js): per character, will it load
+    // on the website's engine and on the desktop's. GET the state; POST runs
+    // the check again (the cache keeps it quick).
+    if (pathname === '/api/compile-check') {
+      const CC = require('./compilecheck.js');
+      if (req.method === 'POST') startCompileCheck();
+      return json(res, 200, CC.state());
+    }
+
     if (pathname === '/api/readonly' && req.method === 'GET') {
       const root = layout.externalRoot;
       let available = false;
@@ -2691,6 +2772,8 @@ async function handleApi(req, res, pathname) {
       if (onDisk && onDisk.gameOnly !== undefined) roster.gameOnly = onDisk.gameOnly; else delete roster.gameOnly;
       // THE LOBBY'S LOOK is Settings > Online's (/api/local-config), on disk the same way.
       if (onDisk && onDisk.lobbyLook !== undefined) roster.lobbyLook = onDisk.lobbyLook; else delete roster.lobbyLook;
+      // THE NAME PLATES' LOOK is Settings > Online's too.
+      if (onDisk && onDisk.namePlates !== undefined) roster.namePlates = onDisk.namePlates; else delete roster.namePlates;
       if (Array.isArray(roster.chars)) {
         const disk = new Map(((onDisk && onDisk.chars) || []).map((c) => [(c.folder || '') + '|' + (c.select || ''), c]));
         for (const c of roster.chars) {
@@ -3336,7 +3419,8 @@ async function handleApi(req, res, pathname) {
       if (typeof body.identityUrl === 'string' || typeof body.onlineName === 'boolean'
           || typeof body.leaderboardPage === 'string' || (body.queueMode && typeof body.queueMode === 'object')
           || (body.leaderboardLook && typeof body.leaderboardLook === 'object')
-          || (body.lobbyLook && typeof body.lobbyLook === 'object')) {
+          || (body.lobbyLook && typeof body.lobbyLook === 'object')
+          || (body.namePlates && typeof body.namePlates === 'object')) {
         // Read-modify-write on disk, like /api/settings - never the page's
         // snapshot, which /api/roster warns about.
         const roster = vfslib.readRoster();
@@ -3367,6 +3451,11 @@ async function handleApi(req, res, pathname) {
         if (body.lobbyLook && typeof body.lobbyLook === 'object') {
           const l = require('./lobbylook').toRoster(body.lobbyLook);
           if (l) roster.lobbyLook = l; else delete roster.lobbyLook;
+        }
+        // The name plates' look: the built-in look is the default, stored as no key.
+        if (body.namePlates && typeof body.namePlates === 'object') {
+          const n = require('./public/ikemen/nameplates-core.js').toRoster(body.namePlates);
+          if (n) roster.namePlates = n; else delete roster.namePlates;
         }
         vfslib.writeRoster(roster);
         invalidateVfs();   // onlineName and queueMode are build-time inputs to vfslib
@@ -3826,7 +3915,9 @@ async function handleApi(req, res, pathname) {
 
     if (pathname === '/api/export-desktop' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
-      const result = require('./desktop').exportDesktop({
+      // Checked: a character this engine cannot load is left out, and said
+      // (exportDesktopChecked, compilecheck.js).
+      const { result, leave } = await exportDesktopChecked({
         dest: exportDest(body.dest),
         // Overwriting is the default: a content manager is normally pointed at
         // one install and kept current. Turning it off dates each build.
@@ -3840,7 +3931,7 @@ async function handleApi(req, res, pathname) {
       result.card.play = !!result.card.exe && process.platform === 'win32';
       // The back of the booklet (exportnotes.js): each character's audit
       // breaks and what this export did to its copy, and the Studio's counts.
-      try { result.notes = require('./exportnotes.js').forExport({ kind: 'desktop', roster: vfslib.readRoster(), charFixes: result.charFixes }); } catch (e) { result.notes = null; }
+      try { result.notes = require('./exportnotes.js').forExport({ kind: 'desktop', roster: require('./compilecheck.js').leftOutRoster(vfslib.readRoster(), leave), charFixes: result.charFixes, compileCheck: result.compileCheck }); } catch (e) { result.notes = null; }
       return json(res, 200, { ok: true, result });
     }
 
@@ -3926,7 +4017,14 @@ async function handleApi(req, res, pathname) {
       // Match the engine the Studio is running (V2 by default), pak by default
       // (the deployable itch/website format), and honor an optional public
       // (STUN-only, docs-bundled) build for sharing.
+      // The web engine's compile check first: a character it cannot load is
+      // left out of this build, and said (compilecheck.js).
+      let webRoster = {};
+      try { webRoster = vfslib.readRoster(); } catch (e) { webRoster = {}; }
+      const webCheck = await compileCheckFor('web', webRoster);
       const result = exportSite({
+        leaveOut: webCheck.leftOut.map((x) => x.id),
+        compileCheck: webCheck,
         pack: body.pack !== false,
         v2: !!process.env.IKEMEN_V2,
         public: !!body.public,
@@ -3999,7 +4097,7 @@ async function handleApi(req, res, pathname) {
       try {
         let r = result.builtRoster;
         if (!r) { try { r = vfslib.readRoster(); } catch (e) { r = {}; } }
-        result.notes = require('./exportnotes.js').forExport({ kind: 'web', roster: r, charFixes: result.charFixes });
+        result.notes = require('./exportnotes.js').forExport({ kind: 'web', roster: r, charFixes: result.charFixes, compileCheck: result.compileCheck });
       } catch (e) { result.notes = null; }
       return json(res, 200, { ok: true, result });
       } finally {
@@ -4485,13 +4583,19 @@ function routeRequest(req, res) {
     // sidebar in its default look. A bundle with a lobby look gets it added
     // after the page's brand block; one without gets the page's own bytes.
     // The lobby form's Match mode (queuemode.js lobbyMode, as the export
-    // writes it) is added the same way, only for a team mode.
+    // writes it) is added the same way, only for a team mode, and so is
+    // add004Tag (the form's one Simul / Tag button), only for an add004 tag build.
+    // The name plates' look (roster.namePlates) too, only when the bundle has one.
     if (/[/\\]ikemen[/\\]index\.html$/i.test(staticPath) && req.method === 'GET') {
       const roster = vfslib.readRoster();
       const look = require('./lobbylook').forStudio(roster.lobbyLook);
       const matchMode = require('./queuemode').lobbyMode(roster.queueMode);
+      const add004Tag = (() => { try { return !!require('./teamplay').add004TagForBuild(roster).tag; } catch (e) { return false; } })();
+      const plates = require('./public/ikemen/nameplates-core.js').toRoster(roster.namePlates);
       const extra = (look ? '\nwindow.IKEMEN_BRAND.lobbyLook = ' + JSON.stringify(look).replace(/</g, '\\u003c') + ';' : '')
-        + (matchMode !== 'single' ? '\nwindow.IKEMEN_BRAND.matchMode = ' + JSON.stringify(matchMode) + ';' : '');
+        + (matchMode !== 'single' ? '\nwindow.IKEMEN_BRAND.matchMode = ' + JSON.stringify(matchMode) + ';' : '')
+        + (add004Tag ? '\nwindow.IKEMEN_BRAND.add004Tag = true;' : '')
+        + (plates ? '\nwindow.IKEMEN_BRAND.namePlates = ' + JSON.stringify(plates).replace(/</g, '\\u003c') + ';' : '');
       let body = null;
       if (extra) { try { body = fs.readFileSync(staticPath, 'utf8'); } catch (e) { body = null; } }
       const BLOCK = /window\.IKEMEN_BRAND\s*=\s*\{[\s\S]*?\};/;

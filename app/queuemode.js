@@ -85,7 +85,26 @@ function versusPick(v2) {
 }
 
 // The select-screen hook, for the online mod. Plain Lua, no backtick, no ${.
-function hookLua() {
+//
+// opts.add004Tag (2026-11-29): the build carries add004 with its tag switch on
+// (teamplay.add004TagForBuild). add004 turns Simul into tag, and the engine's
+// own Tag runs a second tag system on top of it (the fighters run off screen),
+// so in such a build Simul and Tag are one mode: a queue or lobby set to Tag
+// plays Simul at the same size. The remap is in this generated Lua, which both
+// peers share (the queue and the lobby pair only one Build ID), never in the
+// page, whose copy can differ between two players. Without it the text is
+// byte-identical to the one before, so no other build's Build ID moves.
+function hookLua(opts) {
+  const add004 = !!(opts && opts.add004Tag);
+  const remap = add004 ? [
+    '\t-- add004 tag build: Simul and Tag are one mode here. add004\'s tag runs on',
+    '\t-- Simul, and the engine\'s own Tag would run a second tag system on top of',
+    '\t-- it, so Tag plays as Simul at the same size (a copy: main.queueTeam stays).',
+    '\tif q.mode == \'tag\' then',
+    '\t\tq = {mode = \'simul\', size = q.size, rounds = q.rounds}',
+    '\t\tprint(\'[online] add004 tag build: Tag plays as Simul\')',
+    '\tend',
+  ] : [];
   return [
     '-- THE MATCH MODE OF CASUAL AND RANKED (the Studio\'s Online tab, Match mode).',
     '-- A queue match sets main.queueTeam around its VERSUS. While it names a team',
@@ -99,6 +118,7 @@ function hookLua() {
     'local function queueTeamMenu(side, t, params)',
     '\tlocal q = main.queueTeam',
     '\tif type(q) ~= \'table\' or type(t) ~= \'table\' or not gameMode(\'netplayversus\') then return end',
+    ...remap,
     '\tlocal modeNo = ({simul = 1, turns = 2, tag = 3})[q.mode]',
     '\tlocal key = ({simul = \'numSimul\', turns = \'numTurns\', tag = \'numTag\'})[q.mode]',
     '\tif modeNo == nil then return end',

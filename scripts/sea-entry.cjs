@@ -31,6 +31,17 @@ const { spawn } = require('node:child_process');
 const APP = path.dirname(process.execPath);
 const req = createRequire(path.join(APP, 'sea-entry.cjs'));
 
+// THE COMPILE CHECK'S PROCESS (compilecheck.js). A single-executable runs only
+// this file, whatever .js it is handed, so the server starts ITSELF again with
+// MUGEN_STUDIO_CHILD=compile-check and the job file as its argument, and that
+// run is the checker's, never a second server: nothing below this block runs.
+// (A checkout starts `node compilecheck-child.js <job>` instead; both end in
+// the child module's run().)
+if (process.env.MUGEN_STUDIO_CHILD === 'compile-check') {
+  req('./compilecheck-child.js').run(process.argv.slice(2).filter((a) => a !== process.execPath));
+  return;
+}
+
 // A DOUBLE-CLICKED CONSOLE APP THAT EXITS TAKES ITS WINDOW WITH IT, so every
 // message this file prints on the way out is invisible in exactly the case it
 // was written for. That is not a hypothetical: the first person to run this got

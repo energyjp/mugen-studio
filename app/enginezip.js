@@ -2,10 +2,11 @@
 // THE ENGINE ZIP, CHECKED.
 //
 // The desktop export builds against upstream's OFFICIAL modern-input build
-// (Decision 24 of docs/UPSTREAM-MODERN-INPUT-PLAN.md): the GitHub pre-release
-// `branch-modern-input`, whose Windows asset is `Ikemen_GO-modern-input-windows.zip`,
-// and later the versioned release that replaces it (any `Ikemen_GO-v<x.y.z>-windows.zip`
-// newer than 1.0.x). It sits in Dependencies (layout.DEPS). 1.0.x and every other
+// (Decision 24 of docs/UPSTREAM-MODERN-INPUT-PLAN.md): `Ikemen_GO-modern-input-windows.zip`,
+// built from upstream commit 07c692fb (the GitHub pre-release `branch-modern-input`
+// it came from was taken down on 2026-11-25, so it now comes only with the
+// Studio download, in app/Dependencies), and later the versioned release that
+// replaces it (any `Ikemen_GO-v<x.y.z>-windows.zip` newer than 1.0.x). It sits in Dependencies (layout.DEPS). 1.0.x and every other
 // zip (the develop nightly `Ikemen_GO-dev-windows.zip`, another OS, a name this
 // file does not know) are NEVER picked: they are listed as not used, with the
 // reason, so nothing unexpected is built from silently. And the picked zip's
@@ -36,7 +37,9 @@ const path = require('path');
 // the official modern-input pre-release's own asset name (read from the
 // release page 2026-11-17: Ikemen_GO-modern-input-windows.zip, 58,043,205 bytes,
 // sha256 fa87f19854a8a317ec33a284ea2e4854e77fe9faea1abe86d2bc46f363246ef4, built
-// from upstream 07c692fb; upstream republishes it under the same name).
+// from upstream 07c692fb7a78a26002e35aedc73cdac351465142; upstream republished
+// it under the same name until it deleted the pre-release on 2026-11-25, and
+// the Studio download now carries the only copy of that build).
 const PATTERN = /^Ikemen_GO-.*windows.*\.zip$/i;
 const PRERELEASE = /^Ikemen_GO-modern-input-windows\.zip$/i;
 const PRERELEASE_NAME = 'Ikemen_GO-modern-input-windows.zip';
@@ -336,7 +339,7 @@ function health(opts) {
   let contents = null;
   let format = null;
   if (!picked) {
-    warnings.push({ level: 'bad', text: 'No usable engine zip in ' + deps + '. The desktop export needs upstream\'s official modern-input zip there (' + PRERELEASE_NAME + ', the GitHub pre-release branch-modern-input); the web build does not.' });
+    warnings.push({ level: 'bad', text: 'No usable engine zip in ' + deps + '. The desktop export needs upstream\'s official modern-input zip there (' + PRERELEASE_NAME + '). It comes with the Studio download, so if you deleted it, download the Studio again. The web build doesn\'t need it.' });
   } else {
     contents = checkContents(zipEntries(path.join(deps, picked)));
     if (!contents.readable) warnings.push({ level: 'bad', text: picked + ' is not a readable zip - a partial download? Download it again.' });
@@ -346,7 +349,7 @@ function health(opts) {
       format = engineFormat(path.join(deps, picked));
       if (!format) warnings.push({ level: 'bad', text: picked + ': its Ikemen_GO.exe names none of the control sections the desktop export writes - an engine this Studio does not know, so the export refuses it.' });
       else if (format.id === 'keys') warnings.push({ level: 'bad', text: picked + ': its Ikemen_GO.exe reads the old controls ([Keys_Pn]), not the modern-input engine\'s - the export refuses it.' });
-      else if (format.id === 'button-mapping') warnings.push({ level: 'bad', text: picked + ': its Ikemen_GO.exe is an earlier modern-input pre-release that reads [ButtonMapping_*] and [ControllerSetup_*]; the Studio writes [ControllerMapping_*] and [ButtonSetup_*] - download the current pre-release.' });
+      else if (format.id === 'button-mapping') warnings.push({ level: 'bad', text: picked + ': its Ikemen_GO.exe is an earlier modern-input pre-release that reads [ButtonMapping_*] and [ControllerSetup_*]; the Studio writes [ControllerMapping_*] and [ButtonSetup_*] - use the modern-input zip that comes with the Studio download.' });
     }
   }
   for (const z of zips) if (!z.used) warnings.push({ level: 'warn', text: z.name + ' is not used: ' + z.why + '. Move it out of Dependencies so there is no doubt which engine a build has.' });

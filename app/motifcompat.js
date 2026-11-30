@@ -806,6 +806,51 @@ function storyboardActions(defText) {
 }
 const needsStoryboardActions = (defText) => /^\s*key\.(skip|cancel)\s*=/mi.test(String(defText)) && storyboardActions(defText) !== String(defText);
 
+// AN EMPTY `trans =` IN A BACKGROUND LAYER. MUGEN reads a bare `trans =` as
+// no transparency; Ikemen GO (upstream code, every engine the Studio ships)
+// keeps the key with the value "" and readBackGround rejects it ("Invalid
+// trans type: ", stage.go), and loadBGDef then drops the WHOLE group, not just
+// that layer (bgdef.go), so the screen draws on black. Mugen Fighting Grid
+// Bloodlines has six: 3 TitleBG layers, SelectBG 1 and 3, OptionBG 4, so its
+// title, select and options screens had no background at all.
+//
+// The build's copy comments the line out, so the layer takes the default, as
+// in MUGEN. Only in a layer section: `[<x>BG <name>]` or a bare `[<x>BG]`
+// (bgdef.go collects both), never `[<x>BGdef]` or a `[<x>BGCtrl...]`. The
+// engine reads a key's FIRST value, so only an empty line before the first
+// real trans of the section is commented (`trans =` then `trans = add` plays
+// as add); one after a real value is never read and stays. Every other byte is
+// kept, line endings included, and a second run changes nothing. Any engine,
+// V1 or V2: the check is upstream's.
+const EMPTY_BG_TRANS_MARK = '  ; Mugen Studio: empty trans commented out (Ikemen GO drops the whole background on it)';
+const BG_LAYER_HEADER = /^\[\w*bg(?:[ \t][^\]]*)?\]$/i;
+const EMPTY_TRANS = /^([ \t]*)(trans[ \t]*=[ \t]*(?:;.*)?)$/i;
+const TRANS_KEY = /^\s*trans[ \t]*=/i;
+function emptyBgTrans(defText) {
+  const t = String(defText);
+  // Lines with their own endings kept: parts[even] = text, parts[odd] = \r\n or \n.
+  const parts = t.split(/(\r?\n)/);
+  let inLayer = false, seen = false, changed = false;
+  for (let i = 0; i < parts.length; i += 2) {
+    const raw = parts[i];
+    const line = i === 0 ? raw.replace(/^(﻿|\xEF\xBB\xBF)/, '') : raw;
+    const trimmed = line.trim();
+    if (trimmed.startsWith('[')) {
+      // The engine's section name: up to a `;`, trimmed (common.go SectionName).
+      inLayer = BG_LAYER_HEADER.test(trimmed.split(';')[0].trim());
+      seen = false;
+      continue;
+    }
+    if (!inLayer || seen || !TRANS_KEY.test(line)) continue;
+    const m = EMPTY_TRANS.exec(line);
+    if (!m) { seen = true; continue; }
+    parts[i] = raw.slice(0, raw.length - line.length) + m[1] + ';' + m[2].replace(/[ \t]+$/, '') + EMPTY_BG_TRANS_MARK;
+    changed = true;
+  }
+  return changed ? parts.join('') : t;
+}
+const needsEmptyBgTrans = (defText) => /^\s*trans[ \t]*=[ \t]*(;.*)?$/mi.test(String(defText).replace(/\r/g, '')) && emptyBgTrans(defText) !== String(defText);
+
 module.exports = {
   memberFaces, needsMemberFaces, serverGroup, needsServerGroup, SERVER_GROUP_LINES,
   GRAFT_MARKER, hasNetworkGraft, dropNetworkGraft,
@@ -815,4 +860,5 @@ module.exports = {
   pauseMovelist, needsPauseMovelist, MOVELIST_MARK,
   keyActions, needsKeyActions, KEY_ACTIONS, KEY_ACTION_MARK, actionTokens,
   storyboardActions, needsStoryboardActions, STORYBOARD_ACTIONS,
+  emptyBgTrans, needsEmptyBgTrans, EMPTY_BG_TRANS_MARK,
 };

@@ -196,10 +196,10 @@ function seedStage(dir, L) {
 // like the board's). The relay and
 // TURN live in local-config.json (this install), and so does a leaderboard's
 // admin key (per address), so those carry to every bundle on their own. A new
-// bundle takes these six from the open one when asked (create opts.online), and
+// bundle takes these seven from the open one when asked (create opts.online), and
 // Settings > Online copies them from any bundle that has them, so a small
 // test bundle does not mean typing the setup in again.
-const ONLINE_KEYS = ['identityUrl', 'onlineName', 'queueMode', 'leaderboardPage', 'leaderboardLook', 'lobbyLook'];
+const ONLINE_KEYS = ['identityUrl', 'onlineName', 'queueMode', 'leaderboardPage', 'leaderboardLook', 'lobbyLook', 'namePlates'];
 function onlineOf(roster) {
   const out = {};
   for (const k of ONLINE_KEYS) {

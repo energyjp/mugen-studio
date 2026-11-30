@@ -6,7 +6,7 @@
 // functions instead of editing the engine's scripts - the desktop build runs
 // the official release untouched.
 //
-// Three changes:
+// Four changes:
 //
 //  1. THE CPU TEAM STARTS AT YOUR TEAM SIZE. In Arcade the player also picks
 //     the CPU team's mode, and that menu's size starts at the mode's minimum
@@ -33,6 +33,15 @@
 //     then, and never in co-op (nor in Training on the older engine, whose
 //     setup already did it - opts.v2 below): in plain Simul three human-driven
 //     fighters on one controller would all move together.
+//
+//  4. ADD004 TAG: TAG PLAYS AS SIMUL (2026-11-29). The engine's own Tag mode
+//     runs a second tag system on top of add004's, and the fighters run off
+//     screen. In an add004 tag build Simul and Tag are one mode: a
+//     start.selectScreen.teamMenu hook drops the engine's Tag item when the
+//     menu has Simul, and puts Simul in its place when it does not. Every
+//     mode (Arcade, Versus, room-code co-op), on both engines. The online
+//     queues and lobbies get the same through the online mod (queuemode.js
+//     hookLua), which does not depend on this add-on being on.
 //
 // opts.v2: the text for the modern-input engine (IKEMEN_V2 builds; our web
 // engine and upstream's official build alike). Its start.f_remapAI hands a
@@ -100,6 +109,53 @@ function add004TagForBundle(statesFile) {
   return add004Tag(text);
 }
 
+// THE ADD004 ANSWER FOR THE ACTIVE BUILD: the one helper the website build
+// (team-play.lua and the online mod's match mode), the Studio's Online tab
+// (server.js hostingState) and the game page's brand block (export.js and
+// Test in Browser) all ask, so the four never disagree.
+//
+// Two copies of add004's common states can ship. The one characters RUN is
+// the motif folder's (`stcommon = common1.cns` is looked up in the motif's
+// folder before data/, GRAIL "stcommon"), so it is read first: common1.cns,
+// then any other .cns/.st in that folder carrying the System_Switch block.
+// The build's own data/build.cns (roster.commonStates) is the answer only
+// when the motif folder has no add004 copy. When both are add004 and their
+// tag switches differ, the motif copy still wins and `disagree` says so.
+//
+// Returns { add004, tag, why, source: 'motif' | 'build' | null, file, disagree }
+// (file: the motif copy read, as <folder>/<name>).
+function add004TagForBuild(roster, L) {
+  const path = require('path');
+  L = L || require('./layout');
+  const r = roster || {};
+  let motif = null;
+  const folder = String(r.motif || '').replace(/^data\//i, '').split('/');
+  if (folder.length > 1 && folder[0]) {
+    let dir = null;
+    try { dir = path.join(L.dir('themes'), folder[0]); } catch (e) { dir = null; }
+    let names = [];
+    try { names = dir ? fs.readdirSync(dir).filter((n) => /\.(cns|st)$/i.test(n)) : []; } catch (e) { names = []; }
+    names.sort((a, b) => (/^common1\.cns$/i.test(b) ? 1 : 0) - (/^common1\.cns$/i.test(a) ? 1 : 0) || (a < b ? -1 : a > b ? 1 : 0));
+    for (const n of names) {
+      let text = null;
+      try { text = fs.readFileSync(path.join(dir, n), 'latin1'); } catch (e) { text = null; }
+      if (!text || !/>>@Config\.System_Switch>>/.test(text)) continue;
+      const a = add004Tag(text);
+      if (a.add004) { motif = Object.assign(a, { file: n }); break; }
+    }
+  }
+  let build = null;
+  try {
+    const bi = require('./buildimport');
+    build = add004TagForBundle(bi.buildStates(L) ? bi.buildStatesPath(L) : null);
+  } catch (e) { build = { add004: false, tag: false, why: 'common states file unreadable' }; }
+  if (motif) {
+    const disagree = !!(build.add004 && build.tag !== motif.tag);
+    return { add004: true, tag: motif.tag, why: motif.why, source: 'motif', file: folder[0] + '/' + motif.file, disagree };
+  }
+  return { add004: !!build.add004, tag: !!build.tag, why: build.why, source: build.add004 ? 'build' : null, file: null, disagree: false };
+}
+
 function teamPlayLua(opts = {}) {
   const add004 = !!opts.add004Tag;
   const v2 = !!opts.v2;
@@ -120,7 +176,8 @@ function teamPlayLua(opts = {}) {
       '--   tag: one fighter per side on screen, partners waiting off-screen.',
       '--   Simul starts at 3 on a fresh select screen, and on a human-controlled',
       '--   side the partners you tag in follow your controls (stock setup would',
-      '--   hand each of them to the CPU).');
+      '--   hand each of them to the CPU). Tag plays as Simul: the team menu has',
+      '--   no Tag item of its own.');
   }
   L('-- Mods load after main.lua has built its tables, so these are wrappers, not',
     '-- edits: the stock functions still run first.',
@@ -230,6 +287,35 @@ function teamPlayLua(opts = {}) {
       '\t\tend',
       '\tend',
       'end');
+    // 4. Tag IS Simul here: the engine's own Tag would run a second tag
+    // system on top of add004's (GRAIL "add004 is a system patch").
+    L('',
+      '-- Simul and Tag are one mode in this build: add004\'s tag runs on Simul, and',
+      '-- the engine\'s own Tag would run a second tag system on top of it. So the',
+      '-- team menu has no Tag item: with Simul in the menu Tag is dropped, and a',
+      '-- menu with Tag but no Simul gets Simul in its place. Every mode, co-op too.',
+      '-- The engine runs hooks unprotected, so a fault here leaves the menu as is.',
+      'local function tagIsSimul(side, t, params)',
+      '\tif type(t) ~= \'table\' then return end',
+      '\tlocal simulAt, tagAt = nil, nil',
+      '\tfor i, item in ipairs(t) do',
+      '\t\tif item.itemname == \'simul\' then simulAt = i elseif item.itemname == \'tag\' then tagAt = i end',
+      '\tend',
+      '\tif tagAt == nil then return end',
+      '\tif simulAt ~= nil then',
+      '\t\ttable.remove(t, tagAt)',
+      '\telse',
+      '\t\tlocal name = type(params) == \'table\' and params.simul or nil',
+      '\t\tt[tagAt] = {itemname = \'simul\', displayname = name or t[tagAt].displayname, mode = 1}',
+      '\tend',
+      "\tprint('[team-play] side ' .. side .. ': Tag plays as Simul (add004)')",
+      'end',
+      'if hook ~= nil and type(hook.add) == \'function\' then',
+      '\thook.add(\'start.selectScreen.teamMenu\', \'teamplay-add004tag\', function(side, t, params)',
+      '\t\tlocal ok, err = pcall(tagIsSimul, side, t, params)',
+      "\t\tif not ok then print('[team-play] Tag not merged into Simul: ' .. tostring(err)) end",
+      '\tend)',
+      'end');
   }
   L('');
   return out.join('\n');
@@ -240,4 +326,4 @@ function teamPlayLua(opts = {}) {
 // checks the two agree).
 const TEAM_PLAY_VPATH = 'external/mods/mugen-studio/team-play.lua';
 
-module.exports = { add004Tag, add004TagForBundle, teamPlayLua, TEAM_PLAY_VPATH };
+module.exports = { add004Tag, add004TagForBundle, add004TagForBuild, teamPlayLua, TEAM_PLAY_VPATH };

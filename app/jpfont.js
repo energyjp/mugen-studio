@@ -418,6 +418,17 @@ function pointRowsV2(text) {
   const index = hit[0];
   t = t.replace(new RegExp('^[ \\t]*font\\d+\\.fallback[ \\t]*=[ \\t]*' + index + '[ \\t]*(?:;[^\\r\\n]*)?\\r?\\n', 'gmi'), '');
   const keys = [];
+  // Setting an element's font TOUCHES it, and the engine moves a touched
+  // element with no localcoord of its own to the pack's units (motif.go
+  // fixLocalcoordOverrides) while its scale, offset and the list's pos and
+  // width stay the default's 320x240 numbers: on a 1280x720 pack with no
+  // [Pause Menu] the list came out a third of its size, its names at the top
+  // left and its commands at the top right. An element that was still on the
+  // default's 320x240 keeps it, said out loud (cmdlistfit.listUnits reads the
+  // engine's rule; measured before any line here is written).
+  const CF = require('./cmdlistfit.js');
+  const before = { 'pause menu': CF.listUnits(t, 'pause menu'), 'training pause menu': CF.listUnits(t, 'training pause menu') };
+  const pinned = new Set();
   for (const r of rowFontRefs(t)) {
     if (r.slot !== undefined && r.slot < 0) continue;      // a title with no font prints nothing
     if (r.slot === index) continue;                        // already there
@@ -436,6 +447,27 @@ function pointRowsV2(text) {
       t = t.slice(0, sec.bodyStart) + nb + t.slice(sec.end);
     }
     keys.push(r.section + ': ' + r.key);
+    const el = r.key.replace(/^movelist\./, '').replace(/\.font$/, '');
+    const u = before[r.section].elements[el];
+    if (u && u.from === 'default' && !(before[r.section].pack[0] === u.lc[0] && before[r.section].pack[1] === u.lc[1])) pinned.add(r.section + '|' + el + '|' + u.lc.join(', '));
+  }
+  // A [Pause Menu] pin reaches [Training Pause Menu] too (it takes every key it
+  // does not set); one that touched the element itself keeps the pack's units.
+  const tOwn = sections(text).some((s) => s.name === 'training pause menu') ? CF.effectiveKeys(String(text), 'training pause menu', true) : null;
+  for (const p of [...pinned]) {
+    const [section, el] = p.split('|');
+    if (section !== 'pause menu' || !tOwn) continue;
+    const u = CF.elementUnits(tOwn, el, before[section].pack);
+    if (u.from === 'pack') pinned.add('training pause menu|' + el + '|' + u.lc.join(', '));
+  }
+  // the pins, first in their section (a key's first value wins)
+  for (const section of ['pause menu', 'training pause menu']) {
+    const mine = [...pinned].map((p) => p.split('|')).filter((p) => p[0] === section);
+    if (!mine.length) continue;
+    const sec = sections(t).find((s) => s.name === section);
+    const block = mine.map(([, el, lc]) => 'movelist.' + el + '.localcoord = ' + lc + ' ' + ROWS_MARK + eol).join('');
+    t = t.slice(0, sec.bodyStart) + block + t.slice(sec.bodyStart);
+    for (const [, el] of mine) keys.push(section + ': movelist.' + el + '.localcoord');
   }
   return { text: t, index, keys };
 }

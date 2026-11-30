@@ -75,7 +75,7 @@ function copy(src, dest) {
 // build carries the name of whoever made it instead of whoever wrote the
 // tooling. Fields are all optional; anything absent keeps the neutral default
 // baked into the page.
-function copyBranded(src, dest, roster, { isPublic = false, lobbyLook = null } = {}) {
+function copyBranded(src, dest, roster, { isPublic = false, lobbyLook = null, add004Tag = false } = {}) {
   let html = fs.readFileSync(src, 'utf8');
   const brand = {
     title: roster.siteTitle || 'WebMUGEN',
@@ -97,12 +97,25 @@ function copyBranded(src, dest, roster, { isPublic = false, lobbyLook = null } =
   // (lobbylook.forExport), written only when the bundle has one, so a build
   // without it gets the very block it always did.
   if (lobbyLook) brand.lobbyLook = lobbyLook;
+  // THE NAME PLATES' LOOK (Settings > Online > Name plates, roster.namePlates):
+  // the host's default for every player (nameplates-core.js, only what differs
+  // from the built-in look). Written only for a build that can have plates
+  // (not Public) and only when there is one, so a build without it gets the
+  // very block it always did.
+  const plates = isPublic ? null : require('./public/ikemen/nameplates-core.js').toRoster(roster.namePlates);
+  if (plates) brand.namePlates = plates;
   // THE LOBBY'S MATCH MODE (queuemode.js): the bundle's Match mode
   // is where the lobby Create form starts ('simul3', 'tag2'...). Written only
   // for a team mode in a build that can have lobbies (not Public), so a build
   // without one gets the very block it always did.
   const matchMode = require('./queuemode').lobbyMode(roster.queueMode);
   if (!isPublic && matchMode !== 'single') brand.matchMode = matchMode;
+  // AN ADD004 TAG BUILD (teamplay.add004TagForBuild, asked by the caller):
+  // Simul and Tag are one mode there, so the Create form shows one Simul /
+  // Tag button. Only cosmetic: the build's own online mod plays Tag as Simul
+  // whatever a page sends. Written only for such a build that can have
+  // lobbies, so every other build gets the very block it always did.
+  if (!isPublic && add004Tag) brand.add004Tag = true;
   //
   // $' and $$ are patterns, and a title holding one broke the block and the
   // page. '<' is escaped so a title cannot close the <script> the block is in.
@@ -324,7 +337,19 @@ function checkExportFolder(dir) {
     + ' folder, so it only goes into an empty folder or one holding an earlier website export - pick another folder.');
 }
 
-function exportSite({ pack = false, v2 = false, public: isPublic = false, dest } = {}) {
+// THE COMPILE CHECK'S CUT (compilecheck.js, GRAIL 3.2b2): opts.leaveOut names
+// the characters (mountAs) the web engine cannot load; the whole export runs on
+// the roster with those as unused cells (vfslib.withLeftOut), and
+// opts.compileCheck, the check's summary, rides on the result for the notes.
+function exportSite(opts = {}) {
+  const cc = opts.compileCheck || null;
+  for (const l of require('./compilecheck.js').logLines(cc)) console.log('export: ' + l);
+  const result = require('./vfslib').withLeftOut(opts.leaveOut || [], () => exportSiteBuild(opts));
+  if (cc) result.compileCheck = cc;
+  return result;
+}
+
+function exportSiteBuild({ pack = false, v2 = false, public: isPublic = false, dest } = {}) {
   // vfslib reads IKEMEN_V2 at build() time (config.ini contents, V2 asset
   // layer, mod gating).
   if (v2) process.env.IKEMEN_V2 = '1';
@@ -440,12 +465,14 @@ function exportSite({ pack = false, v2 = false, public: isPublic = false, dest }
     if (lobby.panelBg && lobby.panelBg !== lobby.background) copy(path.join(layout.LOBBY_BG, lobby.panelBg), path.join(DIST, LL.BG_DIR, lobby.panelBg));
   }
   const lobbyLook = lobby && lobby.look;
-  copyBranded(path.join(webDir, 'index.html'), path.join(DIST, 'index.html'), roster, { isPublic, lobbyLook });
+  // the same add004 answer the build's online mod got (teamplay.js)
+  const add004Tag = (() => { try { return !!require('./teamplay').add004TagForBuild(roster).tag; } catch (e) { return false; } })();
+  copyBranded(path.join(webDir, 'index.html'), path.join(DIST, 'index.html'), roster, { isPublic, lobbyLook, add004Tag });
   // The game boot page is always reachable at play.html. On public builds the
   // Mod Studio front page (studio-lite) becomes the landing index.html, so an
   // itch.io visitor opens on the Studio and clicks "Build & Play" (-> play.html)
   // to launch the game. Private builds keep index.html = straight to the game.
-  copyBranded(path.join(webDir, 'index.html'), path.join(DIST, 'play.html'), roster, { isPublic, lobbyLook });
+  copyBranded(path.join(webDir, 'index.html'), path.join(DIST, 'play.html'), roster, { isPublic, lobbyLook, add004Tag });
   //
   //
   // a host's own from a shareable copy): the plain standings unless Settings >
@@ -784,7 +811,8 @@ function exportSite({ pack = false, v2 = false, public: isPublic = false, dest }
 //
 // parameter, so no caller - the export, the Studio's Make button - can point
 // the extractor at another bundle's art. Incremental: files are added and
-// overwritten, the manifest rebuilt from the roster, nothing deleted.
+// overwritten, the manifest rebuilt from the roster; the only files removed
+// are a character's old win-NN.png frames when its sheet (win.png) is written.
 // -> the extractor's { chars, out, rows }. Throws when the extractor is not in
 // this copy or refuses (no roster, no encoder).
 function makeBoardArt({ quiet = true } = {}) {
@@ -792,13 +820,15 @@ function makeBoardArt({ quiet = true } = {}) {
 }
 
 // THE BOARD'S ART, AS THE MANIFEST NAMES IT: manifest.json, and each
-// character's portrait, win frames and win.gif - nothing else.
+// character's portrait, win sheet (win.png; an older manifest or a pose too
+// big for a sheet names a file per frame instead) and win.gif - nothing else.
 //
 // The art folder is the bundle's own (for the checkout's Main, the private
-// site's) and is never cleaned: the extractor only ever adds and overwrites,
-// so it still holds the folders of characters that have left the roster
-// (four, when this was written) and, in a character's folder, win frames past
-// the end of a pose that has since become shorter. Copying the folder whole
+// site's) and is never cleaned of characters: the extractor only removes a
+// character's old frame files when it writes that character's sheet, so the
+// folder still holds the folders of characters that have left the roster
+// (eleven in the checkout's, 2026-11-29) and anything else an older extraction
+// left beside the art. Copying the folder whole
 // shipped all of that beside the board. The manifest is the list of what the
 // board can ask for, so it is the list of what gets copied; the art folder
 // itself is left exactly as it is.
@@ -812,6 +842,7 @@ function copyBoardArt(artDir, dest) {
     if (!c) continue;
     if (c.portrait) names.add(c.portrait);
     if (c.win) {
+      if (c.win.sheet) names.add(c.win.sheet);
       for (const f of c.win.frames || []) if (f && f.src) names.add(f.src);
       if (c.win.gif) names.add(c.win.gif);
     }

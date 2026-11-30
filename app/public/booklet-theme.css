@@ -159,6 +159,15 @@
 /* The startup logo: a row like the others (the label the renderer prints). */
 #panel-theme #logoStatus:not(:empty) > span:not(.lbl) { flex: 1 1 200px; min-width: 0; padding-bottom: 4px; color: var(--ink); font-size: var(--t-13); }
 
+/* The F1 box text: the box's own width (54 characters) in the data face, so a
+   line that runs past the box runs past the field too. */
+#panel-theme .pbody .card > textarea.f1text {
+  flex: 1 1 100%; box-sizing: content-box; width: auto; max-width: min(54ch, calc(100% - 20px)); min-height: 0; margin: 0;
+  padding: 6px 8px; border: 1.5px solid var(--line); border-radius: 0; background: var(--paper);
+  color: var(--ink); font: 400 var(--t-13)/1.45 var(--f-data); white-space: pre; overflow: auto; resize: vertical;
+}
+#panel-theme .pbody .card > textarea.f1text:disabled { color: var(--ink2); border-color: var(--rule); }
+
 /* The select screen: a plate the size of the page's column. */
 #panel-theme #selGridHead .aside { font-family: var(--f-data); font-size: var(--t-12); }
 #panel-theme #selGrid { margin: 0 0 6px; }

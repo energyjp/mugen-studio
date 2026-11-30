@@ -4,12 +4,26 @@
 // web assets, so the leaderboard page needs ZERO knowledge of MUGEN formats:
 //
 //   <out>/<char>/portrait.png   - the select-screen portrait (sprite 9000,1)
-//   <out>/<char>/win-NN.png     - each frame of the win-pose animation, cropped
-//                                 to what it draws
+//   <out>/<char>/win.png        - every frame of the win-pose animation, each
+//                                 cropped to what it draws, in ONE sheet
+//                                 (tools/boardsheet.js)
 //   <out>/<char>/win.gif        - the same animation as one looping GIF,
 //                                 for anywhere that cannot animate frames itself
 //   <out>/manifest.json         - per character: display name, portrait,
-//                                 and the win animation as [{src,ms,x,y,w,h}]
+//                                 and the win animation: its sheet and
+//                                 [{ms,x,y,w,h,sx,sy}] (sx/sy: where the frame
+//                                 sits in the sheet)
+//
+// ONE SHEET, NOT A FILE PER FRAME (2026-11-29). The frames used to be files of
+// their own (win-00.png, win-01.png, ...): 320 of a site's 397 files for 23
+// characters, which costs a host an upload per file and counts against
+// itch.io's 1,000. The sheet holds the very same pixels (indexed in the
+// pose's one palette when it has one), and the board cuts each frame out at
+// 1:1 and plays it as it always played a frame file - proven the same to the
+// pixel, every frame of every character at four scales. Writing a character's
+// sheet removes that character's old win-NN.png in this folder; a pose too big
+// for a sheet still gets frame files (frames[].src), which the board still
+// plays.
 //
 // It DRAWS NOTHING ITSELF. Every picture comes from the Studio's composer
 // (modlib.charAnimRuns / charAnimGif / spritePngFor) - the one place that
@@ -43,6 +57,7 @@ const modlib = require('../modlib.js');
 const scenelib = require('../scenelib.js');
 const X = require('../cnsexpr.js');
 const sffDecode = require('./sff-decode.js');
+const boardsheet = require('./boardsheet.js');
 const { airEntries } = require('../public/ikemen/animview-core.js');
 
 // MUGEN convention: 9000,0 is the small select cell, 9000,1 the big portrait.
@@ -233,7 +248,8 @@ function composeWin(mountAs, action, pal) {
 // light it adds, a translucent frame its coverage, a subtractive one nothing -
 // it only darkens). A frame that draws nothing is a 1x1 transparent picture,
 // kept so the pose keeps the engine's timing.
-// -> { png, x, y, w, h } with x/y inside the pose's box.
+// -> { pic, x, y, w, h } with x/y inside the pose's box; pic is the frame as
+// boardsheet.packSheet takes it, and png(pic) is the frame as a file.
 function framePicture(run) {
   const W = run.w, H = run.h;
   if (run.kind === 'indexed' && !run.blend) {
@@ -253,7 +269,7 @@ function framePicture(run) {
       // palette stores for it.
       const alpha = Uint8Array.from(run.alpha);
       alpha[0] = 0;
-      return { png: sffDecode.encodeIndexedPng(px, cw, ch, run.pal, alpha), x: x0, y: y0, w: cw, h: ch };
+      return { pic: { kind: 'indexed', w: cw, h: ch, px, pal: run.pal, alpha }, x: x0, y: y0, w: cw, h: ch };
     }
   } else if (run.board) {
     const src = run.board;
@@ -268,10 +284,23 @@ function framePicture(run) {
       const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
       const rgba = Buffer.alloc(cw * ch * 4);
       for (let y = 0; y < ch; y++) src.copy(rgba, y * cw * 4, ((y0 + y) * W + x0) * 4, ((y0 + y) * W + x0 + cw) * 4);
-      return { png: sffDecode.encodeRgbaPng(rgba, cw, ch), x: x0, y: y0, w: cw, h: ch };
+      return { pic: { kind: 'rgba', w: cw, h: ch, rgba }, x: x0, y: y0, w: cw, h: ch };
     }
   }
-  return { png: sffDecode.encodeRgbaPng(Buffer.alloc(4), 1, 1), x: 0, y: 0, w: 1, h: 1 };
+  return { pic: { kind: 'rgba', w: 1, h: 1, rgba: Buffer.alloc(4) }, x: 0, y: 0, w: 1, h: 1 };
+}
+const framePng = (pic) => (pic.kind === 'indexed'
+  ? sffDecode.encodeIndexedPng(pic.px, pic.w, pic.h, pic.pal, pic.alpha)
+  : sffDecode.encodeRgbaPng(pic.rgba, pic.w, pic.h));
+
+// The frame files of an older extraction (win-00.png, ...) in one
+// character's folder: the sheet replaces them.
+const OLD_FRAME = /^win-\d+\.png$/i;
+function removeOldFrames(dir) {
+  for (const name of fs.readdirSync(dir)) {
+    if (!OLD_FRAME.test(name)) continue;
+    try { fs.unlinkSync(path.join(dir, name)); } catch (e) { /* still served as it was; the manifest no longer names it */ }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -359,20 +388,31 @@ function extractChar(entry, key, outRoot) {
       row.notes.push('cut at ' + MAX_FRAMES + ' of ' + list.length + ' frames');
       list = list.slice(0, MAX_FRAMES);
     }
-    const frames = [];
-    list.forEach((f, i) => {
-      const pic = framePicture(R.runs[f.run]);
-      const file = 'win-' + String(i).padStart(2, '0') + '.png';
-      fs.writeFileSync(path.join(outDir, file), pic.png);
-      frames.push({ src: key + '/' + file, ms: f.cs * 10, x: pic.x, y: pic.y, w: pic.w, h: pic.h });
-    });
-    row.win = { action, w: box.w, h: box.h, frames };
+    // ONE SHEET for the frames (win.png), or, for a pose too big for one, a
+    // file per frame as before.
+    const pics = list.map((f) => framePicture(R.runs[f.run]));
+    const sheet = boardsheet.packSheet(pics.map((p) => p.pic));
+    let frames;
+    if (sheet) {
+      fs.writeFileSync(path.join(outDir, 'win.png'), sheet.png);
+      removeOldFrames(outDir);
+      frames = list.map((f, i) => ({ ms: f.cs * 10, x: pics[i].x, y: pics[i].y, w: pics[i].w, h: pics[i].h, sx: sheet.at[i].sx, sy: sheet.at[i].sy }));
+      row.win = { action, w: box.w, h: box.h, sheet: key + '/win.png', sheetW: sheet.w, sheetH: sheet.h, frames };
+    } else {
+      row.notes.push('too big for one sheet: a file per frame');
+      frames = list.map((f, i) => {
+        const file = 'win-' + String(i).padStart(2, '0') + '.png';
+        fs.writeFileSync(path.join(outDir, file), framePng(pics[i].pic));
+        return { src: key + '/' + file, ms: f.cs * 10, x: pics[i].x, y: pics[i].y, w: pics[i].w, h: pics[i].h };
+      });
+      row.win = { action, w: box.w, h: box.h, frames };
+    }
     for (const n of R.notes) row.notes.push(n);
 
     // ALSO the animation as one looping GIF, for everywhere that cannot run
     // JavaScript to play the frames: a Discord embed, a forum post, a link
     // preview. The composer's GIF of the same action, colors and box, on a
-    // transparent background. The PNG frames stay authoritative. Written once
+    // transparent background. The sheet stays authoritative. Written once
     // here, at export - nothing renders per request later.
     try {
       const g = modlib.charAnimGif(mountAs, action, { pal, holdMs: BOARD_HOLD_MS, l: box.l, t: box.t, w: box.w, h: box.h });
@@ -381,7 +421,7 @@ function extractChar(entry, key, outRoot) {
         row.win.gif = key + '/win.gif';
       } else row.notes.push('no win.gif: ' + ((g && g.error) || 'nothing written'));
     } catch (e) {
-      // A character without a GIF still has its PNG frames, so this must
+      // A character without a GIF still has its sheet, so this must
       // never be able to fail an export.
       row.notes.push('no win.gif: ' + e.message);
     }

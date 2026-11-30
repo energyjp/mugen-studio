@@ -495,6 +495,15 @@
   .cell.excluded::after { content:''; position:absolute; inset:0;
     background:repeating-linear-gradient(-45deg, transparent 0 4px,
                                          rgba(255,80,80,.28) 4px 8px); }
+  /* WON'T LOAD on an engine (the compile check): a hard red square in the
+     cell's corner and a red edge. A cell is too small for words, so they are
+     in the tooltip and the footer. Not the hatch above, which is "Not in
+     build", a choice of yours: this is the engine's verdict, and the cell
+     stays put. */
+  .cell.wontload { box-shadow: inset 0 0 0 2px var(--bad); }
+  .cell .ccmark { position:absolute; left:1px; bottom:1px; z-index:3; pointer-events:none;
+    width:12px; height:12px; background:var(--bad); color:#fff; border-radius:0;
+    font:700 9px/12px var(--fm); text-align:center; box-shadow:0 0 0 1px rgba(0,0,0,.55); }
 
   /* RIGHT-CLICK MENU. One renderer for both the cell menus and their
      submenus, so a submenu is just a nested item list. */
@@ -1583,6 +1592,39 @@ async function loadFromDisk(keepZoom) {
   // so every reload left it showing values that were no longer true - a field
   // still displaying an edit that Revert had just undone, for instance.
   drawInspector();
+  refreshCompileMarks();
+}
+
+// THE COMPILE CHECK'S MARKS (compilecheck.js, /api/compile-check): a
+// character an engine will not load keeps its cell and its roster entry; the
+// cell carries its own mark, per engine, and the tooltip gives the engine's
+// file:line and message. Builds that use that engine leave it out (its cell
+// an unused cell there). Not E-Select's "Not in build": nothing here moves.
+let CCHECK = null, CCHECK_STAMP = '', CCHECK_POLL = null;
+function compileMark(id) {
+  const m = CCHECK && CCHECK.chars && id ? CCHECK.chars[id] : null;
+  if (!m) return null;
+  const web = m.web && !m.web.unknown ? m.web : null;
+  const desk = m.desktop && !m.desktop.unknown ? m.desktop : null;
+  if (!web && !desk) return null;
+  const at = (v) => (v.file || v.def || '') + (v.line ? ':' + v.line : '');
+  const lines = [];
+  if (web) lines.push(t('Won\'t load on Website: {where}\n{message}', { where: at(web), message: web.message || web.kind || '' }));
+  if (desk) lines.push(t('Won\'t load on Desktop: {where}\n{message}', { where: at(desk), message: desk.message || desk.kind || '' }));
+  return {
+    detail: lines.join('\n') + '\n' + t('Left out of those builds. Your roster stays as it is, and the mark clears once it compiles.'),
+  };
+}
+async function refreshCompileMarks() {
+  clearTimeout(CCHECK_POLL);
+  CCHECK_POLL = null;
+  let s = null;
+  try { s = await (await fetch('/api/compile-check')).json(); } catch (e) { s = null; }
+  if (!s) return;
+  CCHECK = s;
+  const stamp = JSON.stringify(s.chars || {});
+  if (stamp !== CCHECK_STAMP) { CCHECK_STAMP = stamp; drawGrid(); }
+  if (s.running) CCHECK_POLL = setTimeout(refreshCompileMarks, 3000);
 }
 
 // FIT THE SCREEN TO THE PANEL IT IS IN, ON BOTH AXES.
@@ -3077,6 +3119,16 @@ function drawGrid() {
           b.className = 'badge'; b.textContent = '(' + info.variants + ')';
           d.appendChild(b);
         }
+        // Won't load on an engine (the compile check): a square in the cell's
+        // corner, the details in the tooltip (cellLabel).
+        const ccm = compileMark(id);
+        if (ccm) {
+          const b = document.createElement('div');
+          b.className = 'ccmark';
+          b.textContent = '✕';
+          d.appendChild(b);
+          d.classList.add('wontload');
+        }
         d.draggable = true;
         d.ondragstart = (e) => {
           // A locked cell does not leave its place, and says so rather than
@@ -3968,9 +4020,12 @@ function cellLabel(info, i) {
     ? '\n\u26a0 ' + t('NOT ON DISK - this character is in the build but its files are gone.')
       + '\n' + t('Remove it from the build, or re-import the character.')
     : '';
+  // the compile check: which engine will not load it, file:line and message
+  const ccm = compileMark(info.char);
+  const cc = ccm ? '\n⚠ ' + ccm.detail : '';
   return (who ? t('{name} [by {author}]', { name: info.displayName, author: who })
       : info.displayName + (info.char ? ' [' + info.char + ']' : ''))
-    + (info.variants > 1 ? '  ' + t('({n} variants)', { n: info.variants }) : '') + ex + lk + gone;
+    + (info.variants > 1 ? '  ' + t('({n} variants)', { n: info.variants }) : '') + ex + lk + gone + cc;
 }
 
 // VSelect labels the cell under the cursor, at the cursor. Kept clamped inside

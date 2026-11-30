@@ -21,6 +21,7 @@ import (
 // itself, started again with STUDIO_TEST_STANDIN set.
 
 func TestMain(m *testing.M) {
+	handoffRoleMain() // handoff_test.go's stand-ins
 	if mode := os.Getenv("STUDIO_TEST_STANDIN"); mode != "" {
 		standIn(mode)
 		return

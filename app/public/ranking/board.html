@@ -1108,6 +1108,65 @@
     }
 
     // ---- win-pose playback ----------------------------------------------
+    // A pose's frames come from its SHEET (win.sheet: every frame in one
+    // picture, each at sx/sy with its own w/h). Each frame is cut out of it
+    // once, at 1:1 on a canvas, into a picture of its own, and that plays in
+    // the host's <img> exactly as a frame file always has: the same box, the
+    // same pixelated scaling, so the board looks the same to the pixel. (A
+    // canvas shown in the img's place scales a hair differently at fractional
+    // sizes: an edge row comes and goes.) An older manifest names a file per
+    // frame (frames[].src) and plays those, as before.
+    var cuts = {};
+    function sheetCuts(win) {
+        var url = ART + win.sheet + ARTV;
+        if (cuts[url]) return cuts[url];
+        var c = cuts[url] = { urls: [], ready: false, waiting: [] };
+        var sheet = new Image();
+        sheet.onload = function () {
+            var left = win.frames.length;
+            function done() { if (--left > 0) return; c.ready = true; c.waiting.forEach(function (fn) { fn(); }); c.waiting = []; }
+            win.frames.forEach(function (f, i) {
+                var cv = document.createElement('canvas');
+                cv.width = f.w; cv.height = f.h;
+                var g = cv.getContext('2d');
+                g.imageSmoothingEnabled = false;
+                g.drawImage(sheet, f.sx, f.sy, f.w, f.h, 0, 0, f.w, f.h);
+                try {
+                    cv.toBlob(function (b) { if (b) c.urls[i] = URL.createObjectURL(b); done(); }, 'image/png');
+                } catch (e) { done(); }
+            });
+        };
+        // A sheet that does not load (not uploaded yet, a dropped connection):
+        // the pose stays hidden, and the cut is forgotten, so the next scene
+        // that shows the pose asks for the sheet again, as a frame file was
+        // asked for again on every tick.
+        sheet.onerror = function () {
+            if (cuts[url] === c) delete cuts[url];
+            c.ready = true; c.waiting.forEach(function (fn) { fn(); }); c.waiting = [];
+        };
+        sheet.src = url;
+        return c;
+    }
+    // -> show(i): puts frame i of the pose in the host's <img>, at scale s.
+    function framePainter(win, host, s) {
+        var img = host.querySelector('img');
+        if (!img) { img = document.createElement('img'); img.alt = ''; host.appendChild(img); }
+        var c = win.sheet ? sheetCuts(win) : null, cur = -1;
+        function put() {
+            var f = win.frames[cur];
+            var src = c ? c.urls[cur] : ART + f.src + ARTV;
+            if (!src) { img.style.visibility = 'hidden'; return; }
+            img.style.visibility = '';
+            img.src = src;
+            img.style.left = (f.x * s) + 'px';
+            img.style.top = (f.y * s) + 'px';
+            img.style.width = (f.w * s) + 'px';
+            img.style.height = (f.h * s) + 'px';
+        }
+        if (c && !c.ready) c.waiting.push(function () { if (cur >= 0) put(); });
+        return function (i) { cur = i; put(); };
+    }
+
     var animTimer = null;
     function stopAnim() { clearTimeout(animTimer); animTimer = null; }
 
@@ -1119,15 +1178,11 @@
         var s = Math.min(maxW / win.w, maxH / win.h);
         hostEl.style.width = (win.w * s) + 'px';
         hostEl.style.height = (win.h * s) + 'px';
-        var img = hostEl.querySelector('img');
+        var show = framePainter(win, hostEl, s);
         var i = 0;
         (function step() {
             var f = win.frames[i % win.frames.length];
-            img.src = ART + f.src + ARTV;
-            img.style.left = (f.x * s) + 'px';
-            img.style.top = (f.y * s) + 'px';
-            img.style.width = (f.w * s) + 'px';
-            img.style.height = (f.h * s) + 'px';
+            show(i % win.frames.length);
             i++;
             animTimer = setTimeout(step, f.ms || 100);
         })();
@@ -1141,24 +1196,24 @@
         var a = artFor(p.character), win = a && a.win;
         if (p.vacant || !win || !win.frames || !win.frames.length) return;
         var host = document.createElement('div'); host.className = 'pose';
-        var img = document.createElement('img'); img.alt = ''; host.appendChild(img); room.appendChild(host);
+        room.appendChild(host);
         var r = room.getBoundingClientRect();
         var s = Math.min(r.width / win.w, (maxH || r.height) / win.h);
         if (!(s > 0)) return;
         host.style.width = (win.w * s) + 'px'; host.style.height = (win.h * s) + 'px';
+        var show = framePainter(win, host, s);
         var i = 0, rec = { t: null };
         (function step() {
             var f = win.frames[i % win.frames.length];
-            img.src = ART + f.src + ARTV;
-            img.style.left = (f.x * s) + 'px'; img.style.top = (f.y * s) + 'px';
-            img.style.width = (f.w * s) + 'px'; img.style.height = (f.h * s) + 'px';
+            show(i % win.frames.length);
             i++; rec.t = setTimeout(step, f.ms || 100);
         })();
         poses.push(rec);
     }
 
-    function preload(frames) {
-        (frames || []).forEach(function (f) { var im = new Image(); im.src = ART + f.src + ARTV; });
+    function preload(win) {
+        if (win.sheet) { sheetCuts(win); return; }
+        (win.frames || []).forEach(function (f) { var im = new Image(); im.src = ART + f.src + ARTV; });
     }
 
     // ---- building --------------------------------------------------------
@@ -1724,7 +1779,7 @@
         ctx.champArt = players[0] ? artFor(players[0].character) : null;
         if (ctx.champArt && ctx.champArt.portrait) ghostImg.src = ART + ctx.champArt.portrait + ARTV;
         else ghostImg.removeAttribute('src');
-        if (ctx.champArt && ctx.champArt.win) preload(ctx.champArt.win.frames);
+        if (ctx.champArt && ctx.champArt.win) preload(ctx.champArt.win);
 
         if (ONLY && SCENES[ONLY]) {
             clearTimers();

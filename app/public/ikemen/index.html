@@ -101,7 +101,7 @@
   #gopanel #chrome { max-height: none; opacity: 1; overflow: visible; transition: none; }
   #gopanel #apptitle { display: block; font-size: 16px; margin: 0 0 6px; }
   #gopanel #boot { font-size: 12px; color: #9fb3cc; max-height: 160px; overflow-y: auto; padding-bottom: 6px; }
-  #gopanel #compare, #gopanel #netcode, #gopanel #aspect, #gopanel #storage, #gopanel #netdiag-slot:not(:empty) {
+  #gopanel #compare, #gopanel #netcode, #gopanel #aspect, #gopanel #plates, #gopanel #storage, #gopanel #netdiag-slot:not(:empty) {
              border-top: 1px solid #1e2a3a; margin: 0 !important; padding: 6px 0; }
   /* square corners inside the panel only: the full page keeps its look */
   #gopanel #chrome button, #gopanel #chrome input { border-radius: 0 !important; }
@@ -165,16 +165,16 @@
      these need !important: square, 2px borders, the look's colors; the
      chosen netcode and picture size (aria-pressed) filled with the accent,
      Reset in the warning color. */
-  html.inlobby #compare, html.inlobby #netcode, html.inlobby #aspect, html.inlobby #storage { color: var(--lob-dim, #9fb3cc) !important; }
-  html.inlobby #compare > span[style], html.inlobby #netcode > span[style], html.inlobby #aspect > span[style], html.inlobby #storage > span[style] {
+  html.inlobby #compare, html.inlobby #netcode, html.inlobby #aspect, html.inlobby #plates, html.inlobby #storage { color: var(--lob-dim, #9fb3cc) !important; }
+  html.inlobby #compare > span[style], html.inlobby #netcode > span[style], html.inlobby #aspect > span[style], html.inlobby #plates > span[style], html.inlobby #storage > span[style] {
               color: var(--lob-faint, #5d6f86) !important; }
-  html.inlobby :is(#compare, #netcode, #aspect, #storage) button, html.inlobby #compare input {
+  html.inlobby :is(#compare, #netcode, #aspect, #plates, #storage) button, html.inlobby #compare input {
               border-radius: 0 !important; border: 2px solid var(--lob-rule, #1e2a3a) !important;
               background: var(--lob-bg, #0b0d12) !important; color: var(--lob-dim, #9fb3cc) !important; }
   html.inlobby #compare input { background: var(--lob-chat-bg, #05070a) !important; color: var(--lob-text, #d6e6ff) !important; outline: none; }
   html.inlobby #compare input::placeholder { color: var(--lob-faint, #5d6f86); }
   html.inlobby #compare input:focus { border-color: var(--lob-accent, #6af) !important; }
-  html.inlobby :is(#compare, #netcode, #aspect, #storage) button:hover, html.inlobby :is(#compare, #netcode, #aspect, #storage) button:focus-visible {
+  html.inlobby :is(#compare, #netcode, #aspect, #plates, #storage) button:hover, html.inlobby :is(#compare, #netcode, #aspect, #plates, #storage) button:focus-visible {
               border-color: var(--lob-accent, #6af) !important; color: var(--lob-accent, #6af) !important; outline: none; }
   html.inlobby :is(#netcode, #aspect) button[aria-pressed="true"] {
               border-color: var(--lob-accent, #6af) !important; background: var(--lob-accent, #6af) !important; color: var(--lob-accent-text, #0b0d12) !important; }
@@ -212,6 +212,11 @@
 //   matchMode   where the lobby Create form's Match mode starts: 'simul3',
 //               'tag2', 'turns4'... (Settings > Online > Match mode, roster.json
 //               "queueMode"); written only for a team mode, so 1v1 otherwise.
+//   add004Tag   true = the build carries add004 with its tag system on, where
+//               Simul and Tag are one mode: the Create form shows one
+//               Simul/Tag button and asks for Simul. Only cosmetic: the
+//               build's online mod plays Tag as Simul anyway. Written only for
+//               such a build.
 window.IKEMEN_BRAND = {
   title: 'WebMUGEN',
   version: '',
@@ -859,6 +864,7 @@ window.IKEMEN_BRAND = {
       LISTS.forEach(function (k) { localStorage.removeItem(k); });
       localStorage.removeItem('ikemen-netcode');
       localStorage.removeItem('ikemen-aspect');
+      localStorage.removeItem('ikemen-plates');
       localStorage.removeItem('ikemen-build-rules');
       if (alsoIdentity) localStorage.removeItem('ikemen-identity');
       // Prefix sweeps last, and BACKWARDS: removeItem reindexes the store, so a
@@ -1085,6 +1091,7 @@ window.__panics = [];
 <script src="./lite.js"></script>
 <script src="./vfs.js"></script>
 <script src="./lobby-look.js"></script>
+<script src="./nameplates-core.js"></script>
 <script src="./webrtc.js"></script>
 <script src="./identity.js"></script>
 <script src="./wasm_exec.js"></script>

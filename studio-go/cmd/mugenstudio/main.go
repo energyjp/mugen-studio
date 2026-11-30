@@ -108,6 +108,11 @@ func main() {
 	if err != nil {
 		fail("Cannot locate the program: %v", err)
 	}
+	// "Restart to update" handed the swap to this process (updating.go
+	// afterCloseForUpdate): no window, no server.
+	if hasFlag("--apply-after-close") {
+		applyFromHandoff(exe)
+	}
 	// A portable copy finishes or applies an update first, before the
 	// program's folder is even looked at: in the middle of one, app/ can be
 	// the backup's (updating.go).
@@ -478,7 +483,7 @@ func main() {
 		// Asked to go, the way a restart asks: the API requests in flight
 		// finish first (server.go).
 		srv.stop(20 * time.Second)
-		applyAfterClose(filepath.Dir(exe))
+		afterCloseForUpdate(filepath.Dir(exe))
 	}
 }
 

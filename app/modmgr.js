@@ -188,7 +188,7 @@ const BUILTINS = Object.freeze([
     id: 'onlinename',
     label: 'Online names and ranked play',
     about: 'PLAYER NAME, casual and ranked matches, the name plates over the fighters, and the match mode the queues'
-      + ' play.',
+      + ' play. How the name plates look is in Settings > Online > Name plates.',
     offLoses: '',
     absentWhy: 'Off in Settings > Online > Online menu.',
     files: [VPATHS.onlineName, VPATHS.netNamesDef, VPATHS.netNamesSff],

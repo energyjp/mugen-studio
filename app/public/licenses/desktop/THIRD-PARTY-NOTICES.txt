@@ -2,7 +2,7 @@ LICENSES AND NOTICES FOR THIS GAME
 ==================================
 
 This game runs on Ikemen GO for Windows (Ikemen_GO-modern-input-windows, the
-official modern-input pre-release, GitHub release branch-modern-input of
+official modern-input pre-release built from commit 07c692fb of
 ikemen-engine/Ikemen-GO, unmodified) and was built with Mugen Studio. Two
 files carry its notices:
 
@@ -12,8 +12,14 @@ files carry its notices:
 
 FFmpeg (lib\av*.dll, lib\sw*.dll) is used under the GNU LGPL v2.1, as
 LICENSES.txt section 3 says: its exact corresponding source is
-src_ffmpeg.tar.gz on the same GitHub release page as the engine zip
-(https://github.com/ikemen-engine/Ikemen-GO/releases/tag/branch-modern-input).
+src_ffmpeg.tar.gz, which comes with Mugen Studio next to this engine zip
+(app\Dependencies in the Studio download): FFmpeg commit f9db090b
+(release/7.1) and libvpx v1.15.2, unchanged, with the build settings in
+FFmpeg-CS\BUILDINFO.txt. FFmpeg's own copy of that commit is
+https://github.com/FFmpeg/FFmpeg/commit/f9db090b14c255a8f1c5f8f41a4c92b723228763.
+Upstream's release page, where LICENSES.txt says the file is, was taken down.
+The engine itself is built from
+https://github.com/ikemen-engine/Ikemen-GO/commit/07c692fb7a78a26002e35aedc73cdac351465142.
 
 Characters, stages, music and screenpacks added to a build belong to their
 authors and come with their own terms, usually in a readme beside them.
