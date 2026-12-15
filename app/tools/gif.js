@@ -155,6 +155,22 @@ function decodeIndexedPng(buf) {
   return { px, w, h, pal, trns, alpha: alphaTable(trnsBytes) };
 }
 
+// decodeIndexedPng's answer for the PNG sff-decode encodeIndexedPng(px, w, h,
+// palRGB, alpha) would write, without writing it: `trnsBytes` is that file's
+// tRNS (sff-decode trnsBytesFor(alpha); null = no chunk). The composer's
+// sprites came back through a level-9 PNG and its inflate, about half of the
+// board art's time on a big build; these are the same values (filter None,
+// rows past px's end zero, the PLTE's 768 bytes with a missing entry 0).
+function indexedFromParts(px, w, h, palRGB, trnsBytes) {
+  // a size the encoder's IHDR could not hold is no sprite (it threw there)
+  if (!(Number.isInteger(w) && Number.isInteger(h) && w >= 0 && h >= 0 && w <= 0xffffffff && h <= 0xffffffff)) throw new RangeError('indexedFromParts: no sprite is ' + w + 'x' + h);
+  const out = Buffer.alloc(w * h);
+  for (let y = 0; y < h; y++) out.set(px.subarray(y * w, y * w + w), y * w);
+  const pal = Buffer.alloc(768);
+  for (let i = 0; i < 768; i++) pal[i] = palRGB[i] || 0;
+  return { px: out, w, h, pal, trns: firstClearIndex(trnsBytes), alpha: alphaTable(trnsBytes) };
+}
+
 function decodeIndexedViaGeneral(buf) {
   let img;
   try { img = pngDecode.decodePng(buf); } catch (e) { return null; }
@@ -531,4 +547,4 @@ function gifFromIndexedPngs(pngFrames, canvasW, canvasH) {
   return encodeGif(canvasW, canvasH, pal, frames, trns);
 }
 
-module.exports = { decodeAnyPng, decodeIndexedPng, encodeGif, gifFromIndexedPngs, lzwEncode, quantizeRgba };
+module.exports = { decodeAnyPng, decodeIndexedPng, indexedFromParts, encodeGif, gifFromIndexedPngs, lzwEncode, quantizeRgba };

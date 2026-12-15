@@ -295,22 +295,60 @@ function cancelsOf(parsed, commandsFor) {
 // asks again on every save. Keyed by the folder, the def and the owner's
 // choices; stamped by the size and time of the def and every file it compiles.
 const READ_CACHE = new Map();
+// The character's own movelist (core.ownMovelist: [Files] movelist,
+// movelist0, movelist<N>, beside the .def first, then in the folder) is part of
+// the answer: every such key's value, and the size and times - or absence - of
+// the file at both places, so a movelist added, edited, emptied or removed
+// moves it.
+function movelistStamp(charDir, defName) {
+  let text;
+  try { text = fs.readFileSync(path.join(charDir, defName), 'latin1'); } catch (e) { return ['movelist?']; }
+  const fsec = core.filesSection(text);
+  if (!fsec) return [];
+  const stOr = (p) => { try { const s = fs.statSync(p); return s.isFile() ? s.size + ':' + s.mtimeMs + ':' + s.ctimeMs : 'dir'; } catch (e) { return '-'; } };
+  const defDir = path.dirname(defName);
+  const out = [];
+  for (const [k, raw] of fsec.keys) {
+    if (!/^movelist\d*$/.test(k) || !raw) continue;
+    for (const v of new Set([raw, core.decodeText(raw)])) {
+      // as core resolveCI reads a value: quotes dropped, either slash, trimmed
+      const rel = String(v).replace(/"/g, '').replace(/\\/g, '/').trim();
+      if (!rel) continue;
+      out.push(k + '=' + rel + '=' + stOr(path.join(charDir, defDir, rel)) + ',' + stOr(path.join(charDir, rel)));
+    }
+  }
+  return out;
+}
+// The same answers kept across server starts (diskmemo.js: a bundle switch is a
+// new process; these reads were 3.4 s of opening a 216-character build). Same key and stamp.
+// Which names print depends on DotGothic16's character map, which jpfont.js
+// reads by a path it builds: the font's bytes are part of the store's version.
+const DISK = require('./diskmemo.js').store('cmdlist', { codeEntry: __filename,
+  files: [path.join(__dirname, 'addons', 'jpfont', 'DotGothic16-Regular.ttf')] });
 function readFor(charDir, defName, opts) {
   const o = opts || {};
   const key = charDir + '|' + defName + '|' + JSON.stringify([o.names || null, o.hidden || null, !!o.cancels]);
   let stamp;
   try {
-    const st = (p) => { const s = fs.statSync(p); return s.size + ':' + s.mtimeMs; };
+    const st = (p) => { const s = fs.statSync(p); return s.size + ':' + s.mtimeMs + ':' + s.ctimeMs; };
     const io = diskIo(charDir);
     const files = core.stateFilesFor(io, defName).filter((f) => f.abs);
-    stamp = [st(path.join(charDir, defName)), ...files.map((f) => f.abs + '=' + st(path.join(charDir, f.abs))), ...core.readmeFiles(io, defName).map((f) => f + '=' + st(path.join(charDir, f)))].join('|');
+    stamp = [st(path.join(charDir, defName)), ...files.map((f) => f.abs + '=' + st(path.join(charDir, f.abs))), ...core.readmeFiles(io, defName).map((f) => f + '=' + st(path.join(charDir, f))), ...movelistStamp(charDir, defName)].join('|');
   } catch (e) { stamp = null; }
   const hit = stamp && READ_CACHE.get(key);
   if (hit && hit.stamp === stamp) return hit.value;
-  const value = core.readChar(diskIo(charDir), defName, Object.assign({}, o, { drawable, cancelsOf }));
-  if (stamp && value) {
+  const kept = stamp ? DISK.get(key, stamp) : undefined;
+  // A file that is there but would not open (held by a virus scan, a sync
+  // program) reads as missing, and the stamp cannot tell: such an answer is
+  // given once and never kept, or the Command List would stay short.
+  let unread = false;
+  const io = diskIo(charDir);
+  const reader = Object.assign({}, io, { read: (rel) => { const t = io.read(rel); if (t === null && io.isFile(rel)) unread = true; return t; } });
+  const value = kept || core.readChar(reader, defName, Object.assign({}, o, { drawable, cancelsOf }));
+  if (stamp && value && !unread) {
     if (READ_CACHE.size > 400) READ_CACHE.delete(READ_CACHE.keys().next().value);
     READ_CACHE.set(key, { stamp, value });
+    if (!kept) DISK.put(key, stamp, value);
   }
   return value;
 }

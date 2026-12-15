@@ -17,7 +17,7 @@ WHAT SHIPS
 ----------
 
 MugenStudio.exe
-  Go runtime and standard library (go1.26.5)  (BSD-3-Clause, see [2])
+  Go runtime and standard library (go1.27.4)  (BSD-3-Clause, see [2])
   github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808  (MIT, see [6])
   github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1  (ISC, see [7])
   golang.org/x/sys v0.0.0-20210218145245-beda7e5e158e  (BSD-3-Clause, see [8])
@@ -141,6 +141,10 @@ app\public\ikemen\vendor\libarchive\2.0.2 - the Mod Studio's .rar and .7z unpack
   OpenSSL (libcrypto) 1.0.2s, in libarchive.wasm  (OpenSSL and SSLeay (BSD-style), see [52])
   Emscripten's runtime, in libarchive.wasm, worker-bundle.js  (MIT or NCSA, see [53])
   musl, Emscripten's C library, in libarchive.wasm  (MIT, see [54])
+
+app\public\ikemen\lite-unpack.wasm - a lite build's fast rebuilder (Mugen Studio's own, MIT; its source is app\lite\unpack-rs)
+  the Rust standard library (core, alloc, std)  (MIT OR Apache-2.0, used under MIT, see [55])
+  dlmalloc (the Rust standard library's allocator on WebAssembly)  (MIT OR Apache-2.0, used under MIT, see [56])
 
 
 LICENSE TEXTS
@@ -7184,3 +7188,67 @@ to be subject to copyright, resulting in confusion over whether it
 negated the permissions granted in the license. In the spirit of
 permissive licensing, and of not having licensing issues being an
 obstacle to adoption, that text has been removed.
+
+--------------------------------------------------------------------------------
+[55] MIT
+--------------------------------------------------------------------------------
+Applies to:
+  the Rust standard library (core, alloc, std) (lite-unpack.wasm)
+
+Copyright (c) The Rust Project Developers (see https://thanks.rust-lang.org)
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+[56] MIT
+--------------------------------------------------------------------------------
+Applies to:
+  dlmalloc (the Rust standard library's allocator on WebAssembly) (lite-unpack.wasm)
+
+Copyright (c) 2014 Alex Crichton
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

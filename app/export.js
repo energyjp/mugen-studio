@@ -74,12 +74,14 @@ function copy(src, dest) {
 // Rewrite the boot page's window.IKEMEN_BRAND block from roster.json, so a
 // build carries the name of whoever made it instead of whoever wrote the
 // tooling. Fields are all optional; anything absent keeps the neutral default
-// baked into the page.
+// baked into the page. The version is roster.siteVersion as written, except
+// "studio", which is the Studio's own version (infobox.siteVersion, from
+// studio-version.json; none when that file is missing).
 function copyBranded(src, dest, roster, { isPublic = false, lobbyLook = null, add004Tag = false } = {}) {
   let html = fs.readFileSync(src, 'utf8');
   const brand = {
     title: roster.siteTitle || 'WebMUGEN',
-    version: roster.siteVersion || '',
+    version: require('./infobox.js').siteVersion(roster),
     credit: roster.siteCredit || '',
     hideBootUI: typeof roster.hideBootUI === 'number' ? roster.hideBootUI : 6,
     // Online identity server (unique names + recovery codes). Blank on

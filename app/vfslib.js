@@ -1751,12 +1751,15 @@ function assemble(opts, roster, view) {
       return !!roster.motif && (motifCompat.needsMemberFaces(t) || motifCompat.needsServerGroup(t) || motifCompat.hasNetworkGraft(t));
     } catch (e) { return false; }
   })();
-  // roster.siteVersion is a reason of its own: the F1 box's version is stamped
+  // The bundle's site version (roster.siteVersion, "studio" resolved to the
+  // Studio's own version by infobox.siteVersion, '' for none) is a reason of
   //
-  // name, so without it the engine's screenpack was never regenerated and the
-  // box said what the file said - "(v1.9)" in the 2.0 itch cut.
+  // clears the menu music and has no online name, so without it the engine's
+  // screenpack was never regenerated and the box said what the file said -
+  // "(v1.9)" in the 2.0 itch cut.
+  const siteVer = require('./infobox.js').siteVersion(roster);
   if (roster.titleMusic || roster.selectMusic || wantOnlineName || logoDef || (lifebarMix && lifebarMix.fightKey) || needsCompat || view
-    || roster.siteVersion || studioBox || needsPauseMargins || needsSideSelect || needsPauseMovelist || needsKeyActions || needsRematchInfo || needsEmptyBgTrans) {
+    || siteVer || studioBox || needsPauseMargins || needsSideSelect || needsPauseMovelist || needsKeyActions || needsRematchInfo || needsEmptyBgTrans) {
     // The motif config.ini names, matched without regard to case (a roster's
     // `data/<name>/system.def` may be spelled differently from the file on
     // disk, which is how the map is keyed). Never a different motif: a fight
@@ -1852,28 +1855,32 @@ function assemble(opts, roster, view) {
         // screenpack put it and the menu is simply left alone.
       }
       // [Infobox Text] - the F1 box - opens with "Welcome to <title>! (<version>)".
-      // The version is stamped from roster.siteVersion so it can never lag the
-      // boot page again: v1.9 was cut with the file still saying v1.8. A blank
-      // siteVersion (every bundle but the owner's) leaves the line alone: the
-      // default's own release number (infobox.js). First match only; `[ \t]*` and
+      // The version is stamped from the bundle's site version (siteVer, above:
+      // roster.siteVersion, "studio" = the Studio's own) so it can never lag
+      // the boot page again: v1.9 was cut with the file still saying v1.8. No
+      // site version (most bundles) leaves the line alone: the default's own
+      // number, the Studio's (infobox.js). First match only; `[ \t]*` and
       // `[^\r\n(]*` keep it on one CRLF line (see the sentinel note above).
       //
       // THE STUDIO'S OWN SCREENPACK (studioBox) gets its whole block from
       // infobox.js first: the bundle's own text (roster.infoboxText, Theme tab
-      // > F1 box text) made safe for the engine, else the WebMUGEN default.
-      // Its version is stamped only into the default: a bundle's own text is
+      // > F1 box text) made safe for the engine, else the WebMUGEN default,
+      // written with the site version already in it (a kit has no
+      // studio-version.json, so its default has no brackets for the stamp to
+      // fill). The version goes only into the default: a bundle's own text is
       // shown as it was written. Any other screenpack keeps its own box.
+      const IB = require('./infobox.js');
+      // The version held to what the box can take (infobox.boxVersion: no
+      // ; # " % ` or backslash, printable ASCII, and no ')' to close the
+      // brackets early).
+      const ver = siteVer ? IB.boxVersion(siteVer) : '';
       let ownBox = false;
       if (studioBox) {
-        const IB = require('./infobox.js');
         const box = IB.textFor(roster);
         ownBox = !box.usedDefault;
-        def = IB.setBlock(def, box.text);
+        def = IB.setBlock(def, box.usedDefault && ver ? IB.defaultText(ver) : box.text);
       }
-      if (roster.siteVersion && !ownBox) {
-        // The version held to what the box can take (infobox.js: no ; # " % ` or
-        // backslash, printable ASCII, and no ')' to close the brackets early).
-        const ver = String(roster.siteVersion).replace(/[;#"%`\\)\r\n]/g, '').replace(/[^\x20-\x7e]/g, '');
+      if (ver && !ownBox) {
         def = def.replace(/^([ \t]*Welcome to [^\r\n(]*\()v?\d[^)\r\n]*(\))/mi, (m, a, b) => a + ver + b);
       }
       // A build open read-only: its screenpack's select= names the build's

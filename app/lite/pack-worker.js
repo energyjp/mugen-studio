@@ -4,6 +4,7 @@
 //   { kind: 'sff', bytes }                        -> { bytes, sprites, before, after } or { bytes: null }
 //   { kind: 'analyze', vpath, bytes }             -> { ops, stats }
 //   { kind: 'unpack', bytes, chunk }              -> { out }
+//   { kind: 'unpack-fast', bytes, chunk, wasm }   -> { out } rebuilt by lite-unpack.wasm (the file `wasm`)
 // Each compressed stream is decoded again here and compared before it is
 // sent back, so a stream that would not rebuild never reaches game.lite.
 // sff / analyze / unpack are pngsff.canonicalSffV2, transform.analyze and
@@ -16,6 +17,9 @@ const { lzmaEncode } = require('./lzmaenc.js');
 const { lzmaDecode } = require('./lzma.js');
 const SC = require('./spritecodec.js');
 let P = null, T = null, U = null;          // loaded on first use
+// the fast rebuilder: one module per file and one instance, kept between jobs
+// (unpack-wasm.js frees each chunk's memory; a trap drops the instance)
+let W = null, fastPath = '', fastMod = null, fastInst = null;
 
 // a Buffer over the bytes a message brought (transform and pngsff read with Buffer methods)
 const asBuffer = (u8) => Buffer.from(u8.buffer, u8.byteOffset, u8.length);
@@ -65,6 +69,20 @@ parentPort.on('message', (m) => {
     } else if (m.kind === 'unpack') {
       U = U || require('./unpack-core.js');
       const out = own(U.unpackChunk(m.bytes, m.chunk));
+      parentPort.postMessage({ id: m.id, out }, [out.buffer]);
+    } else if (m.kind === 'unpack-fast') {
+      W = W || require('./unpack-wasm.js');
+      if (fastPath !== m.wasm) { fastMod = new WebAssembly.Module(require('fs').readFileSync(m.wasm)); fastPath = m.wasm; fastInst = null; }
+      if (!W.usable(fastMod)) throw new Error('lite-unpack.wasm lacks an export the page uses');
+      let out;
+      try {
+        if (!fastInst) fastInst = new WebAssembly.Instance(fastMod, {});
+        out = W.run(fastInst, m.bytes, m.chunk).slice();
+        W.release(fastInst);
+      } catch (e) {
+        fastInst = null;
+        throw e;
+      }
       parentPort.postMessage({ id: m.id, out }, [out.buffer]);
     } else throw new Error('unknown job ' + m.kind);
   } catch (e) {

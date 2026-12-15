@@ -2590,7 +2590,9 @@ function buildStates(L) {
   let raw = null;
   try { raw = fs.readFileSync(p); } catch (e) { return null; }
   let roster = null;
-  try { roster = JSON.parse(fs.readFileSync(path.join(L.CONTENT, 'roster.json'), 'utf8')); } catch (e) { roster = null; }
+  // (A roster saved with a byte-order mark is read like any other, as
+  // vfslib.readRoster does: a parse failure here quietly drops the states.)
+  try { roster = JSON.parse(fs.readFileSync(path.join(L.CONTENT, 'roster.json'), 'utf8').replace(/^\uFEFF/, '')); } catch (e) { roster = null; }
   if (!roster || !roster.commonStates) return null;
   const call = add004RoundCall(raw);
   let text = call.count ? Buffer.from(call.text, 'latin1') : raw;
@@ -2624,7 +2626,8 @@ function engineDataDir(L) {
 function buildCommon(L) {
   L = L || layout;
   let roster = null;
-  try { roster = JSON.parse(fs.readFileSync(path.join(L.CONTENT, 'roster.json'), 'utf8')); } catch (e) { return null; }
+  // (BOM-safe, as buildStates: a parse failure quietly drops the build's files.)
+  try { roster = JSON.parse(fs.readFileSync(path.join(L.CONTENT, 'roster.json'), 'utf8').replace(/^\uFEFF/, '')); } catch (e) { return null; }
   const ec = roster && roster.engineCommon;
   if (!ec || ((!ec.lines || !Object.keys(ec.lines).length) && !(ec.files || []).length)) return null;
   const dir = path.join(L.dir('engine'), ec.dir || BUILD_COMMON_DIR);

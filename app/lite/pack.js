@@ -41,7 +41,18 @@ const S = require('./sounds.js');
 const K = require('./keepsounds.js');
 
 const MAGIC = 'WMLITE1\n';
-const PAGE_PARTS = ['lzma.js', 'codecs.js', 'spritecodec.js', 'unpack-core.js', 'lite-main.js'];
+const PAGE_PARTS = ['lzma.js', 'codecs.js', 'spritecodec.js', 'unpack-core.js', 'unpack-wasm.js', 'lite-main.js'];
+// THE FAST REBUILDER (unpack-wasm.js says what it is). The program's copy, built
+// from lite/unpack-rs by `node lite/pack.js --wasm`; built.json records the
+// sources it was built from (tools/test-lite.js holds the two together). A lite
+// export carries it only when it rebuilt every chunk of that build to the
+// script's bytes (verify, below).
+const FAST_WASM = path.join(__dirname, '..', 'public', 'ikemen', 'lite-unpack.wasm');
+const FAST_SRC = path.join(__dirname, 'unpack-rs');
+const FAST_BUILT = path.join(FAST_SRC, 'built.json');
+// Its check runs on at most this many threads: each keeps its instance's memory
+// (up to its biggest chunk's) until the pool closes.
+const FAST_JOBS = 4;
 const mb = (n) => (n / 1048576).toFixed(1) + ' MB';
 // A window bigger than this buys almost nothing on this content (a chunk is
 // about 32 MB) and costs each thread about 9 bytes of memory per byte of window.
@@ -509,6 +520,37 @@ async function verify(liteFile, packed, opt) {
       outs[i] = (await opt.pool.run({ kind: 'unpack', bytes, chunk: c }, [bytes.buffer])).out;
     })));
   } else for (const { i, c, from } of spans) outs[i] = U.unpackChunk(lite.subarray(from, from + c.len), c);
+  // THE FAST REBUILDER, the same chunks: it must write the script's bytes for
+  // every one, or this build goes out without it (liteInPlace). Not a failure
+  // of the build: the script is what the check above proved.
+  let fast = null;
+  if (opt.fastWasm) {
+    fast = { checked: 0, bad: [] };
+    const compare = (i, got) => {
+      fast.checked++;
+      const want = outs[i];
+      if (got.length !== want.length || Buffer.compare(Buffer.from(got.buffer, got.byteOffset, got.length), Buffer.from(want.buffer, want.byteOffset, want.length)) !== 0) fast.bad.push('chunk ' + i + ': other bytes');
+    };
+    if (opt.pool) {
+      const tr = tracker(opt.status || (() => {}), 'check-fast', spans.length);
+      await limit(Math.min(FAST_JOBS, opt.pool.size), spans.slice().sort((a, z) => z.c.mem - a.c.mem).map(({ i, c, from }) => tr.wrap(c.out, async () => {
+        const bytes = new Uint8Array(c.len); bytes.set(lite.subarray(from, from + c.len));
+        try { compare(i, (await opt.pool.run({ kind: 'unpack-fast', bytes, chunk: c, wasm: opt.fastWasm }, [bytes.buffer])).out); }
+        catch (e) { fast.checked++; fast.bad.push('chunk ' + i + ': ' + ((e && e.message) || e)); }
+      })));
+    } else {
+      const W = require('./unpack-wasm.js');
+      let inst = null;
+      for (const { i, c, from } of spans) {
+        await breathe();
+        try {
+          if (!inst) inst = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(opt.fastWasm)), {});
+          compare(i, W.run(inst, lite.subarray(from, from + c.len), c));
+          W.release(inst);
+        } catch (e) { fast.checked++; fast.bad.push('chunk ' + i + ': ' + ((e && e.message) || e)); inst = null; }
+      }
+    }
+  }
   // The holes left for lossy sound samples: each must still be empty, and is
   // left out of the comparison (the one thing that is not exact).
   const holes = outs.map(() => []);
@@ -562,7 +604,7 @@ async function verify(liteFile, packed, opt) {
       if (d < 0 || last.start + d + last.n > chans[0].length + 2) throw new Error('CHECK FAILED: a sound track decodes shorter than its clips');
     }));
   }
-  return { files: h.files.length, offsets };
+  return { files: h.files.length, offsets, fast };
 }
 
 function rmChecked(p) {
@@ -615,7 +657,11 @@ async function liteInPlace(dir, opt) {
   try {
     packed = await packFiles(files, wasm, tmp, Object.assign({}, opt, { ffmpegPath: ff.path, stamp: manifest.stamp, log, pool, status }));
     files.clear();
-    checked = await verify(tmp, packed, { ffmpegPath: ff.path, pool, status });
+    // the fast rebuilder, when this program has one and this export's page can load it
+    let pageJs = '';
+    try { pageJs = fs.readFileSync(path.join(dir, 'lite.js'), 'utf8'); } catch (e) { /* no lite.js: its pages load none */ }
+    const fastWasm = opt.fastWasm !== undefined ? opt.fastWasm : (fs.existsSync(FAST_WASM) && pageJs.includes('lite-unpack.wasm') ? FAST_WASM : '');
+    checked = await verify(tmp, packed, { ffmpegPath: ff.path, pool, status, fastWasm });
     status({ step: 'swap' });
     log(`checked: all ${checked.files} files and the engine rebuild` + (packed.repacked.files ? ` (${packed.repacked.files} SFF files with PNG sprites written again, same pixels)` : '') + (checked.offsets.length ? `; ${checked.offsets.length} sound tracks decode with their start found` : ''));
   } catch (e) {
@@ -633,6 +679,27 @@ async function liteInPlace(dir, opt) {
   const liteManifest = Object.assign({}, manifest, { lite: 'game.lite', liteId, files: {} });
   delete liteManifest.pack;
   { let at = 0; for (const [vpath, b] of packed.ref) { liteManifest.files[vpath] = [at, b.length]; at += b.length; } }
+  // ---- the fast rebuilder beside lite.js, when it rebuilt every chunk the same;
+  // decided before the manifest is written, which names it (liteFast)
+  const fastDest = path.join(dir, 'lite-unpack.wasm');
+  rmChecked(fastDest);
+  let fast;
+  if (!checked.fast) fast = { on: false, why: fs.existsSync(FAST_WASM) ? 'this export\'s pages cannot load it' : 'not in this copy of the program' };
+  else if (checked.fast.bad.length) {
+    fast = { on: false, mismatch: true, why: checked.fast.bad.length + ' of ' + checked.fast.checked + ' chunks did not rebuild the same (' + checked.fast.bad.slice(0, 3).join('; ') + ')' };
+    log('the fast rebuilder did NOT rebuild every chunk of this build the same: this site rebuilds with the script (slower, same game). ' + fast.why);
+  } else {
+    try {
+      fs.copyFileSync(opt.fastWasm || FAST_WASM, fastDest);
+      // the page uses it only when its bytes have this hash (lite-main.js liteWasm)
+      liteManifest.liteFast = crypto.createHash('sha256').update(fs.readFileSync(fastDest)).digest('hex');
+      fast = { on: true, chunks: checked.fast.checked };
+      log('the fast rebuilder (lite-unpack.wasm) rebuilt all ' + checked.fast.checked + ' chunks the same; the site carries it');
+    } catch (e) {
+      fast = { on: false, why: 'could not be copied: ' + ((e && e.message) || e) };
+      log('the fast rebuilder could not be copied into the export (' + ((e && e.message) || e) + '): this site rebuilds with the script');
+    }
+  }
   fs.writeFileSync(manifestPath, JSON.stringify(liteManifest));
   rmChecked(pakPath);
   if (wasm) rmChecked(wasmPath);
@@ -644,6 +711,7 @@ async function liteInPlace(dir, opt) {
     pngFiles: packed.repacked.files,
     seconds: Math.round((Date.now() - t0) / 1000),
     exactSounds: packed.exact,
+    fast,
   };
   log(`game.pak + ikemen.wasm ${mb(before)} -> game.lite ${mb(after)} in ${report.seconds} s`);
   return report;
@@ -658,7 +726,17 @@ function autoLite(dir) {
   return { bytes, max: AUTO_MAX, over: bytes > AUTO_MAX };
 }
 
-module.exports = { liteInPlace, packFiles, verify, findFfmpeg, autoLite, pageScript, PAGE_PARTS, MAGIC, AUTO_MAX, GIANT, PIECE };
+// THE FAST REBUILDER'S SOURCES, hashed: Cargo.toml, Cargo.lock and every file in src/.
+function fastSourceHash() {
+  const h = crypto.createHash('sha256');
+  const files = ['Cargo.toml', 'Cargo.lock'];
+  const walk = (d, rel) => { for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, z) => (a.name < z.name ? -1 : 1))) { if (e.isDirectory()) walk(path.join(d, e.name), rel + e.name + '/'); else files.push(rel + e.name); } };
+  walk(path.join(FAST_SRC, 'src'), 'src/');
+  for (const f of files) { h.update(f + '\n'); h.update(fs.readFileSync(path.join(FAST_SRC, ...f.split('/'))).toString('utf8').replace(/\r\n/g, '\n')); }
+  return h.digest('hex');
+}
+
+module.exports = { liteInPlace, packFiles, verify, findFfmpeg, autoLite, pageScript, fastSourceHash, PAGE_PARTS, MAGIC, AUTO_MAX, GIANT, PIECE, FAST_WASM, FAST_BUILT };
 
 // ---- command line: a lite COPY of an export (the export is only read) ------
 if (require.main === module) {
@@ -668,6 +746,22 @@ if (require.main === module) {
     const dest = path.join(__dirname, '..', 'public', 'ikemen', 'lite.js');
     fs.writeFileSync(dest, pageScript());
     console.log('wrote ' + dest);
+    process.exit(0);
+  }
+  if (argv[0] === '--wasm') {
+    // Build public/ikemen/lite-unpack.wasm from lite/unpack-rs (needs Rust:
+    // rustup target add wasm32-unknown-unknown) and record its sources.
+    const { execFileSync } = require('child_process');
+    const target = path.join(os.tmpdir(), 'mugen-lite-unpack-target');
+    execFileSync('cargo', ['build', '--release', '--locked', '--target', 'wasm32-unknown-unknown'], { cwd: FAST_SRC, stdio: 'inherit', env: Object.assign({}, process.env, { CARGO_TARGET_DIR: target }) });
+    const built = path.join(target, 'wasm32-unknown-unknown', 'release', 'lite_unpack.wasm');
+    const mod = new WebAssembly.Module(fs.readFileSync(built));
+    if (!require('./unpack-wasm.js').usable(mod)) { console.error('the built module lacks an export unpack-wasm.js uses'); process.exit(1); }
+    fs.copyFileSync(built, FAST_WASM);
+    const rustc = execFileSync('rustc', ['--version'], { encoding: 'utf8' }).trim();
+    const info = { sources: fastSourceHash(), wasm: crypto.createHash('sha256').update(fs.readFileSync(FAST_WASM)).digest('hex'), bytes: fs.statSync(FAST_WASM).size, rustc };
+    fs.writeFileSync(FAST_BUILT, JSON.stringify(info, null, 2) + '\n');
+    console.log('wrote ' + FAST_WASM + ' (' + info.bytes + ' bytes, ' + rustc + ')');
     process.exit(0);
   }
   const opt = { log: (m) => console.log(m) };
@@ -681,7 +775,7 @@ if (require.main === module) {
     else if (argv[i] === '--piece-mb') opt.pieceMb = +argv[++i];
     else rest.push(argv[i]);
   }
-  if (rest.length !== 2) { console.error('usage: node lite/pack.js <export folder> <new folder> [--ffmpeg PATH] [--exact] [--jobs N]\n       node lite/pack.js --page'); process.exit(2); }
+  if (rest.length !== 2) { console.error('usage: node lite/pack.js <export folder> <new folder> [--ffmpeg PATH] [--exact] [--jobs N]\n       node lite/pack.js --page\n       node lite/pack.js --wasm'); process.exit(2); }
   const SRC = path.resolve(rest[0]), DST = path.resolve(rest[1]);
   if (SRC === DST) { console.error('the new folder must not be the export folder'); process.exit(2); }
   if (fs.existsSync(DST) && fs.readdirSync(DST).length) { console.error('the new folder is not empty: ' + DST); process.exit(2); }

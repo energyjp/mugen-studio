@@ -23,29 +23,74 @@
 // included: a 13th is cut by the bottom of the screen (measured 2026-11-29
 // in a headless web build, 1280x720), so the rest is dropped.
 'use strict';
+const fs = require('fs');
+const path = require('path');
 
 const WIDTH = 54;
 const MAX_LINES = 12;
 
+// THE STUDIO'S VERSION, from studio-version.json beside the program (the
+// checkout root, app/ in a portable copy: this file's own folder), as
+// 'v' + the version, e.g. 'v2.6'. No file, a file that does not parse, or a
+// version that is not plain dotted numbers (a kit ships no such file): ''.
+// Up to 4 digits a part keeps the Welcome line inside WIDTH.
+function readVersion(dir) {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(dir, 'studio-version.json'), 'utf8').replace(/^﻿/, '')).version;
+    const m = /^v?(\d{1,4}(?:\.\d{1,4}){0,3})$/.exec(String(v == null ? '' : v).trim());
+    return m ? 'v' + m[1] : '';
+  } catch (e) { return ''; }
+}
+const VERSION = readVersion(__dirname);
+
+// A BUNDLE'S SITE VERSION (roster.siteVersion): what its loading screen, tab
+// title and F1 box show (export.js copyBranded, vfslib's F1 stamp,
+// tools/make-itch-zips.ps1 does the same in PowerShell). Written as is, as it
+// always was ("v1.0", an imported build's own name for itself), with ONE
+// special value: "studio" (any case, spaces around it ignored) follows the
+// Studio, so the owner's own bundle says the version of the Studio it was
+// exported with and nobody has to remember to bump it at a release. With no
+// studio-version.json, "studio" shows no version at all, never the word
+// itself. No key or '': no version, as before.
+//
+// It reads module.exports.VERSION, not the const, so a test can stand in a
+// Studio with no studio-version.json.
+function siteVersion(roster) {
+  const v = roster ? roster.siteVersion : undefined;
+  if (typeof v === 'string' && v.trim().toLowerCase() === 'studio') return module.exports.VERSION || '';
+  return v || '';
+}
+
 // THE DEFAULT: Energy's WebMUGEN text, the placeholder every build of the
-// Studio's screenpack ships with. The "(2.6)" is the WebMUGEN release this
-// text ships with: UPDATE IT WITH EVERY RELEASE (GRAIL 5.8, the release
-// list). A bundle's siteVersion replaces it at build time (vfslib), so the
-// owner's own site always says its own version.
-const DEFAULT_TEXT = [
-  'Welcome to Energy\'s WebMUGEN! (2.6)',
-  '',
-  '* P1: move WASD - punch I O P - kick K L and SEMICOLON',
-  '* P2: move ARROWS - punch numpad 456 - kick numpad 123',
-  '* Start: ENTER for P1, numpad ENTER for P2',
-  '* Gamepads: plug in any time. Press a button to join.',
-  '* ONLINE: press N (or LB) on the title screen.',
-  '* Online needs the same build, characters, and theme.',
-  '* Mod Studio page: add characters, stages, and themes.',
-  '* Powered by the open-source Ikemen GO engine.',
-  '* Thanks to Elecbyte and SuperSuehiro!',
-  '* Stream energy.jp on Spotify!!!',
-].join('\n');
+// Studio's screenpack ships with. Its Welcome line carries the Studio's
+// version as the number alone, "(2.6)", from studio-version.json, so it
+// never needs a hand edit at a release (it was a literal bumped by hand).
+// No studio-version.json: no brackets at all. A bundle's site version is
+// stamped over it at build time (vfslib, defaultText).
+function defaultText(version) {
+  return [
+    'Welcome to Energy\'s WebMUGEN!' + (version ? ' (' + version + ')' : ''),
+    '',
+    '* P1: move WASD - punch I O P - kick K L and SEMICOLON',
+    '* P2: move ARROWS - punch numpad 456 - kick numpad 123',
+    '* Start: ENTER for P1, numpad ENTER for P2',
+    '* Gamepads: plug in any time. Press a button to join.',
+    '* ONLINE: press N (or LB) on the title screen.',
+    '* Online needs the same build, characters, and theme.',
+    '* Mod Studio page: add characters, stages, and themes.',
+    '* Powered by the open-source Ikemen GO engine.',
+    '* Thanks to Elecbyte and SuperSuehiro!',
+    '* Stream energy.jp on Spotify!!!',
+  ].join('\n');
+}
+const DEFAULT_TEXT = defaultText(VERSION.replace(/^v/, ''));
+
+// A site version as the F1 box can take it (the box's rules, above: no
+// ; # " % ` or backslash, printable ASCII, and no ')' to close the brackets
+// early).
+function boxVersion(v) {
+  return String(v == null ? '' : v).replace(/[;#"%`\\)\r\n]/g, '').replace(/[^\x20-\x7e]/g, '');
+}
 
 // A few typed characters with a plain ASCII twin, before accents are dropped.
 const TWINS = { '‘': "'", '’': "'", '“': "'", '”': "'", '–': '-', '—': '-', '…': '...',
@@ -111,4 +156,4 @@ function setBlock(def, text) {
   return def.replace(BLOCK, () => body);
 }
 
-module.exports = { WIDTH, MAX_LINES, DEFAULT_TEXT, clean, textFor, setBlock };
+module.exports = { WIDTH, MAX_LINES, VERSION, DEFAULT_TEXT, readVersion, siteVersion, defaultText, boxVersion, clean, textFor, setBlock };

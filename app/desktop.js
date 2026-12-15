@@ -465,9 +465,9 @@ function sandboxAssets(generated, forkTrainingZss, roster) {
 
 // Lay the sandbox files into the build and report what is there. A re-export
 // into the same folder does not wipe external/mods, so a Scene Viewer that
-// could not be generated this time (vfslib.build() threw for an unrelated
-// reason and the generated layer collapsed) must not leave the PREVIOUS
-// roster's mod autoloading - it is removed. The hook is the opposite case:
+// was not generated this time (the generator gave none, or the Mods tab turned
+// it off; a vfslib.build() that throws stops the export, exportDesktopBuild)
+// must not leave the PREVIOUS roster's mod autoloading - it is removed. The hook is the opposite case:
 // an existing data/sceneviewer.zss stays valid and inert without the mod,
 // so it is kept, and `hook` reports the file that is actually there, which
 // is what decides the config's States1 line - unless the bundle's Mods tab
@@ -1181,7 +1181,19 @@ function pointLogoStoryboard(t, want, custom) {
 function exportDesktop(opts = {}) {
   const cc = opts.compileCheck || null;
   for (const l of require('./compilecheck.js').logLines(cc)) console.log('desktop: ' + l);
-  const result = vfslib.withLeftOut(opts.leaveOut || [], () => exportDesktopBuild(opts));
+  // A desktop build is always V2 (exportDesktopBuild), and only for itself: a
+  // server started with --v1 was left V2 for good after its first desktop
+  // export (every later web build, the keys page and the index worker's check),
+  // so the setting it had goes back when the build is done, made or not.
+  const hadV2 = Object.prototype.hasOwnProperty.call(process.env, 'IKEMEN_V2');
+  const wasV2 = process.env.IKEMEN_V2;
+  let result;
+  try {
+    result = vfslib.withLeftOut(opts.leaveOut || [], () => exportDesktopBuild(opts));
+  } finally {
+    if (!hadV2) delete process.env.IKEMEN_V2;
+    else process.env.IKEMEN_V2 = wasV2;
+  }
   if (cc) result.compileCheck = cc;
   return result;
 }
@@ -1194,6 +1206,7 @@ function exportDesktopBuild(opts = {}) {
   // require('./desktop').exportDesktop() did not, and silently produced a build
   // whose system.def still named sound/Title.mp3 - the stock name, not in the
   // build - because the motif it should have rewritten was never indexed.
+  // (exportDesktop puts the setting back afterwards.)
   if (!process.env.IKEMEN_V2) process.env.IKEMEN_V2 = '1';
   // Before anything is built or read: a chosen folder that is not a build is
   // refused here, untouched (see checkBuildFolder).
@@ -1222,7 +1235,24 @@ function exportDesktopBuild(opts = {}) {
   // `desktop: true` asks for what a desktop build shares with the website's and
   // a plain build() leaves out: upstream's side select screen in a pack
   // without one (motifcompat.sideSelect, the bundle's Theme tab option).
-  try { const built = vfslib.build({ desktop: true }); generated = built.generated || {}; vfsListFont = built.commandListFont || null; vfsButtons = built.commandListButtons || null; } catch (e) { generated = {}; }
+  // A FAILED BUILD STOPS THE EXPORT, before the folder is touched. It used to
+  // be caught and the build went on without its generated files: the
+  // screenpack copy below, the Command List font and buttons, all quietly
+  // missing from a build that said it was done.
+  try {
+    const built = vfslib.build({ desktop: true });
+    generated = built.generated || {};
+    vfsListFont = built.commandListFont || null;
+    vfsButtons = built.commandListButtons || null;
+  } catch (e) {
+    // (No "nothing was written": true of this build, but the re-export after
+    // the folder check, server.js exportDesktopChecked, goes over a first
+    // build that is already there.) A file error keeps its code, path and
+    // syscall, so the route still words it as one (server.js explainError).
+    const err = new Error('Export stopped: the build\'s generated files could not be made (' + (e && e.message || e) + ').');
+    for (const k of ['code', 'path', 'syscall', 'errno']) if (e && e[k] !== undefined) err[k] = e[k];
+    throw err;
+  }
 
   WRITTEN.clear();
   GENERATED.clear();
@@ -2410,7 +2440,7 @@ function dirSize(p) {
 
 module.exports = {
   sandboxAssets, syncSandboxFiles, syncUserMods, zipRead, stripStates1Line, stripCommonLine, stripBuildLines, stripThemeStatesLine, lifebarTarget,
-  TRAINING_TEAM_LUA, exportDesktop, findEngineZip, copyCharacters, checkBuildFolder,
+  TRAINING_TEAM_LUA, exportDesktop, findEngineZip, copyCharacters, checkBuildFolder, resolveDest,
   officialEngineStageFixes, fixStagesForOfficialEngine, fixCopiedCharacters, pointLogoStoryboard,
   // exported for the tests: every file this export puts down goes through one
   // of these two, and the reason is a Windows attribute (see writeOut)

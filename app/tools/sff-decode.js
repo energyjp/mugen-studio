@@ -104,7 +104,7 @@ function encodeIndexedPng(px, w, h, palRGB, alpha) {
     plte[i * 3 + 1] = palRGB[i * 3 + 1] || 0;
     plte[i * 3 + 2] = palRGB[i * 3 + 2] || 0;
   }
-  const trns = alpha ? trnsFromAlpha(alpha) : Buffer.from([0]); // index 0 transparent
+  const trns = trnsBytesFor(alpha); // index 0 transparent
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk('IHDR', ihdr),
@@ -113,6 +113,13 @@ function encodeIndexedPng(px, w, h, palRGB, alpha) {
     chunk('IDAT', zlib.deflateSync(raw, { level: 9 })),
     chunk('IEND', Buffer.alloc(0)),
   ]);
+}
+
+// The tRNS bytes encodeIndexedPng writes for `alpha` (null: no chunk). Without
+// `alpha` it is the single byte, index 0 transparent. gif.js indexedFromParts
+// reads the same bytes back without the PNG between (the composer's sprites).
+function trnsBytesFor(alpha) {
+  return alpha ? trnsFromAlpha(alpha) : Buffer.from([0]);
 }
 
 // The shortest tRNS that states `alpha`, or null when every entry is opaque.
@@ -173,16 +180,18 @@ function encodeRgbaPng(rgba, w, h) {
 // sprite's pixels actually use are written (drawnAlpha below): a sprite whose
 // used colors are index 0 transparent and the rest opaque keeps the exact
 // bytes it always had, even when its palette has partial alpha elsewhere.
-function spritePng(sff, group, index) {
+// WHAT spritePng ENCODES, before the encoding: { indexed: the arguments it
+// hands encodeIndexedPng } for a sprite the core decoded to indices, or
+// { png: the finished bytes } for an embedded PNG. The composer (modlib
+// runSprite) takes the indexed arguments as they are; nothing else differs.
+function spriteParts(sff, group, index) {
   const r = core.decodeSprite(sff, group, index);
   if (!r) return null;
   if (r.kind === 'indexed') {
     // Index 0 = 0 and every other entry 255 writes the same 1-byte tRNS as
     // no table at all, so only a sprite that really draws another alpha
     // changes.
-    return r.alpha
-      ? encodeIndexedPng(r.px, r.w, r.h, r.pal, drawnAlpha(r.alpha, r.px))
-      : encodeIndexedPng(r.px, r.w, r.h, r.pal);
+    return { indexed: { px: r.px, w: r.w, h: r.h, pal: r.pal, alpha: r.alpha ? drawnAlpha(r.alpha, r.px) : undefined } };
   }
   // An embedded PNG: swap in the SFF palette when the core says to, then mark
   // index 0 transparent. MUGEN treats index 0 as transparent but the embedded
@@ -192,9 +201,16 @@ function spritePng(sff, group, index) {
   if (r.pal) png = replacePalette(png, r.pal);
   if (r.alpha) {
     const trns = pngPaletteAlpha(png, r.alpha);
-    if (trns) return setTrns(png, trns);
+    if (trns) return { png: setTrns(png, trns) };
   }
-  return makeIndexZeroTransparent(png, r.w, r.h);
+  return { png: makeIndexZeroTransparent(png, r.w, r.h) };
+}
+
+function spritePng(sff, group, index) {
+  const p = spriteParts(sff, group, index);
+  if (!p) return null;
+  if (p.indexed) { const x = p.indexed; return encodeIndexedPng(x.px, x.w, x.h, x.pal, x.alpha); }
+  return p.png;
 }
 
 
@@ -347,5 +363,5 @@ function setTrns(png, trns) {
 }
 
 
-module.exports = { spritePixels, decodePng: pngDecode.decodePng, isBlank: pngDecode.isBlank,
+module.exports = { spriteParts, trnsBytesFor, spritePixels, decodePng: pngDecode.decodePng, isBlank: pngDecode.isBlank,
   parseDef, chunk, crc32, decodeSprite, encodeIndexedPng, encodeRgbaPng, lz5Decode, makeIndexZeroTransparent, readAct, readSff, replacePalette, rle5Decode, rle8Decode, rlePcxDecode, spriteGeom, spritePng, v1Sprite, v2Palette, v2PaletteAt };

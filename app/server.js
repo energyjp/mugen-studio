@@ -32,6 +32,15 @@ if (layout.readOnly && layout.externalRoot) {
     onRefuse: (e) => console.error('  Read-only: refused ' + e.syscall + ' on ' + e.path),
   });
 }
+// THE ANSWERS KEPT ACROSS STARTS (diskmemo.js): the hit-priority repairs, the
+// Command List reads and the H scan are kept in <bundle>/backups/cache-*.json,
+// read back while their files are unchanged. Only this process turns them on: a
+// bundle switch is a new server process, and without them every switch worked
+// all of it out again before the page's first answer (a 216-character build: 10 of 13 s).
+require('./diskmemo.js').enable();
+// THE BUILD'S FILE INDEX BESIDE THE SERVER (studioindex.js): started now,
+// while the layout file on the disk is still this server's bundle.
+require('./studioindex.js').start();
 const stagethumb = require('./stagethumb');
 const vfslib = require('./vfslib');
 const modlib = require('./modlib');
@@ -90,6 +99,15 @@ async function compileCheckFor(engine, roster) {
     return { engine, ran: false, problem: 'the compile check failed (' + (e && e.message || e) + ')', leftOut: [], unknown: [] };
   }
 }
+// THE NOTES' AUDIT BESIDE THE EXPORT (exportnotes.js startBeside /
+// finishBeside, in the index worker): it starts with the export and runs beside
+// the compile check and the build; the notes after the build use what it read
+// and audit here only the rest, within the budget they always had.
+function startNotesAudit(roster) {
+  return require('./exportnotes.js').startBeside(roster, (key, job) => require('./studioindex.js').ask(key, job));
+}
+function finishNotesAudit(h) { return require('./exportnotes.js').finishBeside(h); }
+
 // THE DESKTOP EXPORT, CHECKED: the roster first (the cache answers what the
 // background check already read), then the copy the export wrote, where it
 // is: its own data/, its screenpack, the files as they ship. A character only
@@ -97,6 +115,10 @@ async function compileCheckFor(engine, roster) {
 // repaired text) is then left out by exporting once more.
 async function exportDesktopChecked(opts) {
   const CC = require('./compilecheck.js');
+  // A chosen folder that is not a build is refused NOW, not after the compile
+  // check has run (a minute on a big roster). The build checks it again before
+  // it writes, in case it changed meanwhile.
+  if (opts.dest) require('./desktop').checkBuildFolder(require('./desktop').resolveDest(opts));
   const roster = vfslib.readRoster();
   const pre = await compileCheckFor('desktop', roster);
   let leave = pre.leftOut.map((x) => x.id);
@@ -112,7 +134,9 @@ async function exportDesktopChecked(opts) {
     leave = leave.concat(extra.map((x) => x.id));
     const merged = Object.assign({}, pre, { leftOut: pre.leftOut.concat(extra), folder });
     console.log('desktop: the check of the export folder refused ' + extra.map((x) => x.id).join(', ') + ' as well: exporting again without them');
-    result = require('./desktop').exportDesktop(Object.assign({}, opts, { leaveOut: leave, compileCheck: merged }));
+    // Into the folder the first build just made: with overwrite off a new
+    // dated name was picked here, and the first build was left beside it.
+    result = require('./desktop').exportDesktop(Object.assign({}, opts, { dest: result.dest, overwrite: true, leaveOut: leave, compileCheck: merged }));
   } else {
     if (!post.ran) console.log('desktop: the compile check of the export folder did not run (' + post.problem + '): the build was checked from the bundle only');
     result.compileCheck = Object.assign({}, pre, { folder });
@@ -876,7 +900,10 @@ async function handleApi(req, res, pathname) {
       // Theme tab's F1 box text field.
       // the compile check, in the background, once the answer has gone out
       startCompileCheck();
-      try { return json(res, 200, Object.assign({}, modlib.studioInfo(), { version: updater.VERSION, infobox: infoboxForPage() })); } catch (e) {
+      // ?cards=1: everything but what the build's file index answers (modlib
+      // studioInfo, cardsOnly), which the page then asks /api/studio-index for.
+      const cardsOnly = new URL(req.url, 'http://x').searchParams.get('cards') === '1';
+      try { return json(res, 200, Object.assign({}, modlib.studioInfo(cardsOnly ? { cardsOnly: true } : undefined), { version: updater.VERSION, infobox: infoboxForPage() })); } catch (e) {
         const missingRoster = e && e.code === 'ENOENT' && /roster\.json'?$/i.test(String(e.path || e.message || ''));
         const why = layout.SETTINGS_DIR && (layout.STARTUP_NOTES || []).find((n) => n.kind === 'error' && /^could not make /.test(n.text));
         if (!missingRoster || !why) throw e;
@@ -2588,15 +2615,24 @@ async function handleApi(req, res, pathname) {
     //   GET /api/build-size?kind=web|lite|desktop[&public=1]
     //   -> { kind, total, exact, ... } - web is exact; lite and desktop are
     //   estimates and say so. Reads only.
+    // WHAT THE CARDS LEAVE OUT (/api/studio?cards=1): the sizes, each card's
+    // missing files, the screenpacks - modlib.studioIndex, worked out beside
+    // the server (studioindex.js) so it answers everything else meanwhile. A
+    // build opened read-only has its own reading (readonlyscan.js) and never
+    // asks this.
+    if (pathname === '/api/studio-index' && req.method === 'GET') {
+      if (layout.readOnly) return json(res, 409, { error: 'a build opened read-only is read by /api/studio' });
+      try { return json(res, 200, await require('./studioindex.js').ask('index', { fn: 'index' })); }
+      catch (e) { return json(res, 500, { error: e.message }); }
+    }
     if (pathname === '/api/build-size' && req.method === 'GET') {
       const q = Object.fromEntries(new URL(req.url, 'http://x').searchParams);
       const kind = ['web', 'lite', 'desktop'].includes(q.kind) ? q.kind : 'web';
-      // liteAutoMax: game data (content) over it makes Lite build start unticked
-      // (lite/pack.js AUTO_MAX; the export decides the same on the real game.pak)
+      // two more builds of the whole game: beside the server too (studioindex.js;
+      // liteAutoMax is added there)
       try {
-        const answer = require('./exportsize.js').forExport(kind, { public: q.public === '1' });
-        if (kind !== 'desktop') answer.liteAutoMax = require('./lite/pack.js').AUTO_MAX;
-        return json(res, 200, answer);
+        const pub = q.public === '1';
+        return json(res, 200, await require('./studioindex.js').ask('build-size:' + kind + (pub ? ':public' : ''), { fn: 'build-size', kind, public: pub }));
       }
       catch (e) { return json(res, 500, { error: e.message }); }
     }
@@ -3915,6 +3951,10 @@ async function handleApi(req, res, pathname) {
 
     if (pathname === '/api/export-desktop' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)).toString('utf8') || '{}');
+      let notesRoster = {};
+      try { notesRoster = vfslib.readRoster(); } catch (e) { notesRoster = {}; }
+      const notesAudit = startNotesAudit(notesRoster);
+      try {
       // Checked: a character this engine cannot load is left out, and said
       // (exportDesktopChecked, compilecheck.js).
       const { result, leave } = await exportDesktopChecked({
@@ -3931,8 +3971,10 @@ async function handleApi(req, res, pathname) {
       result.card.play = !!result.card.exe && process.platform === 'win32';
       // The back of the booklet (exportnotes.js): each character's audit
       // breaks and what this export did to its copy, and the Studio's counts.
-      try { result.notes = require('./exportnotes.js').forExport({ kind: 'desktop', roster: require('./compilecheck.js').leftOutRoster(vfslib.readRoster(), leave), charFixes: result.charFixes, compileCheck: result.compileCheck }); } catch (e) { result.notes = null; }
+      const desktopNotes = await finishNotesAudit(notesAudit);
+      try { result.notes = require('./exportnotes.js').forExport(Object.assign({ kind: 'desktop', roster: require('./compilecheck.js').leftOutRoster(vfslib.readRoster(), leave), charFixes: result.charFixes, compileCheck: result.compileCheck }, desktopNotes)); } catch (e) { result.notes = null; }
       return json(res, 200, { ok: true, result });
+      } finally { notesAudit.cancel(); }
     }
 
     // THE EXPORT RESULT CARD'S BUTTONS. Each names an export by the id its
@@ -4011,17 +4053,27 @@ async function handleApi(req, res, pathname) {
       // This export's own status. Two exports can overlap (the lite step
       // waits on its workers), so each one writes only its own object and
       // clears the slot only while the slot is still its own.
-      const mine = { t0: Date.now(), now: { step: 'export' } };
+      // 'compile' while the web engine's compile check runs, then 'export'
+      // (studio.html exportStatusText).
+      const mine = { t0: Date.now(), now: { step: 'compile' } };
       exportStatus = mine;
+      let notesAudit = null;
       try {
       // Match the engine the Studio is running (V2 by default), pak by default
       // (the deployable itch/website format), and honor an optional public
       // (STUN-only, docs-bundled) build for sharing.
       // The web engine's compile check first: a character it cannot load is
       // left out of this build, and said (compilecheck.js).
+      // A chosen folder that cannot take the build is refused NOW, not after
+      // the compile check (a minute on a big roster); exportSite checks it
+      // again before it writes.
+      const webDest = exportDest(body.dest);
+      if (webDest) require('./export').checkExportFolder(webDest);
       let webRoster = {};
       try { webRoster = vfslib.readRoster(); } catch (e) { webRoster = {}; }
+      notesAudit = startNotesAudit(webRoster);
       const webCheck = await compileCheckFor('web', webRoster);
+      mine.now = { step: 'export' };
       const result = exportSite({
         leaveOut: webCheck.leftOut.map((x) => x.id),
         compileCheck: webCheck,
@@ -4034,7 +4086,7 @@ async function handleApi(req, res, pathname) {
         // window can ask now. Absolute only - a relative path here would
         // resolve against the server's cwd, which is not where the person
         // clicking the button is looking.
-        dest: exportDest(body.dest),
+        dest: webDest,
       });
       // A LITE BUILD (Options > Lite build): the export just written, made
       // into one compressed game.lite in place (lite/pack.js). It checks
@@ -4094,14 +4146,16 @@ async function handleApi(req, res, pathname) {
       }
       // The back of the booklet, as for the desktop export (exportnotes.js),
       // over the roster the build was made from (a public build's cut).
+      const webNotes = await finishNotesAudit(notesAudit);
       try {
         let r = result.builtRoster;
         if (!r) { try { r = vfslib.readRoster(); } catch (e) { r = {}; } }
-        result.notes = require('./exportnotes.js').forExport({ kind: 'web', roster: r, charFixes: result.charFixes, compileCheck: result.compileCheck });
+        result.notes = require('./exportnotes.js').forExport(Object.assign({ kind: 'web', roster: r, charFixes: result.charFixes, compileCheck: result.compileCheck }, webNotes));
       } catch (e) { result.notes = null; }
       return json(res, 200, { ok: true, result });
       } finally {
         if (exportStatus === mine) exportStatus = null;
+        if (notesAudit) notesAudit.cancel();
       }
     }
 

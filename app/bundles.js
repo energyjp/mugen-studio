@@ -214,7 +214,8 @@ function onlineSetups(L) {
   const out = [];
   for (const b of list(L).bundles) {
     let r = null;
-    try { r = JSON.parse(fs.readFileSync(path.join(b.dir, 'roster.json'), 'utf8')); } catch (e) { r = null; }
+    // (BOM-safe, as vfslib.readRoster: a parse failure would leave the bundle off the list.)
+    try { r = JSON.parse(fs.readFileSync(path.join(b.dir, 'roster.json'), 'utf8').replace(/^\uFEFF/, '')); } catch (e) { r = null; }
     const online = onlineOf(r);
     if (Object.keys(online).length) out.push({ id: b.id, name: b.name, active: !!b.active, online });
   }

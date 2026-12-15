@@ -104,16 +104,135 @@ function compileOf(cc) {
   };
 }
 
-function forExport({ kind, roster, charFixes, budgetMs = 20000, audit, compileCheck } = {}) {
-  roster = roster || {};
-  const real = realCharsOf(roster);
+// The characters the notes audit, once each, in roster order.
+function charsOf(roster) {
   const seen = new Set();
   const chars = [];
-  for (const c of real) {
+  for (const c of realCharsOf(roster)) {
     if (!c.mountAs || seen.has(c.mountAs)) continue;
     seen.add(c.mountAs);
     chars.push({ id: c.mountAs, folder: c.folder || c.mountAs });
   }
+  return chars;
+}
+
+// One character's audit as the notes keep it: { failed: true }, or whether it
+// is worth a look, its headline count, its def and (headline > 0) its breaks.
+function digestOf(r) {
+  if (!r || !r.summary) return { failed: true };
+  const d = { worth: !!r.summary.worthALook, headline: r.summary.headline, def: r.def };
+  if (r.summary.headline > 0) d.breaks = breaksOf(r);
+  return d;
+}
+
+const defaultAudit = (id) => require('./modlib.js').contentAudit(id, { dups: false });
+
+// THE AUDIT BESIDE THE EXPORT. forExport audits every character after the
+// build, on the server's thread (13-14 s of a 216-character build's exports, the server
+// answering nothing meanwhile). It reads only files and needs nothing the build
+// makes, so the routes start it with the export (startBeside), in the index
+// worker (studioindex.js job 'notes'), over the roster as they found it.
+// The worker's digests are a CACHE: forExport still walks the roster it is
+// given (what shipped: a public cut, the compile check's leave-outs), takes a
+// character's digest when it was made from the same folder and .def, and
+// audits the rest here with the budget it always had, counted on this thread
+// only. So the notes never read fewer characters than before and never freeze
+// the server longer, whatever the worker managed.
+const NOTES_BUDGET_MS = 20000;
+// A worker that took the job and never answers (an audit that never ends)
+// cannot hold the export: past this the notes go without it, naming who was
+// not read. (Before, that audit froze the whole server.)
+const NOTES_HANG_MS = NOTES_BUDGET_MS + 60000;
+// what a digest was made from: the character's folder and its .def choice
+// (modlib.charSource reads both from the roster)
+const sourceKey = (c) => JSON.stringify([c.folder || c.mountAs, String(c.select || '')]);
+function besideCharsOf(roster) {
+  const seen = new Set();
+  const out = [];
+  for (const c of realCharsOf(roster)) {
+    if (!c.mountAs || seen.has(c.mountAs)) continue;
+    seen.add(c.mountAs);
+    out.push({ id: c.mountAs, key: sourceKey(c) });
+  }
+  return out;
+}
+
+// The worker's side: each character's digest, in order, within its own budget.
+// `state` (Int32Array over a SharedArrayBuffer) is the hand-off with the route:
+// 0 waiting, 1 taken here, 2 taken back before it started (nothing is audited),
+// 3 stopped while running (the export failed or gave up on it).
+// -> { digests: { id: digest }, ms } or { cancelled: true }. A digestOf throw
+// rejects the job, as it throws out of forExport on the server's thread.
+function auditDigests(chars, { state, audit, budgetMs = NOTES_BUDGET_MS } = {}) {
+  const run = audit || defaultAudit;
+  const cell = state ? new Int32Array(state) : null;
+  if (cell && Atomics.compareExchange(cell, 0, 0, 1) !== 0) return { cancelled: true };
+  const t0 = Date.now();
+  const digests = {};
+  for (const c of chars || []) {
+    if (cell && Atomics.load(cell, 0) !== 1) break;
+    if (Date.now() - t0 > budgetMs) break;
+    let r = null, threw = false;
+    try { r = run(c.id); } catch (e) { threw = true; }
+    const d = threw ? { failed: true } : digestOf(r);
+    d.key = c.key;
+    digests[c.id] = d;
+  }
+  return { digests, ms: Date.now() - t0 };
+}
+
+// The route's side. ask: studioindex.ask. -> a handle for finishBeside, and
+// cancel() for the route's finally.
+let besideJobs = 0;
+function startBeside(roster, ask) {
+  let chars = [];
+  try { chars = besideCharsOf(roster || {}); } catch (e) { chars = []; }
+  const state = new SharedArrayBuffer(4);
+  const cell = new Int32Array(state);
+  const p = Promise.resolve()
+    .then(() => ask('notes:' + (++besideJobs), { fn: 'notes', chars, state }))
+    .catch((e) => {
+      console.warn('export notes: the audit beside the export failed (' + (e && e.message || e) + '); the notes audit after the build');
+      return null;
+    });
+  return {
+    p,
+    state,
+    // -> true when the worker had not started it (now it never will)
+    takeBack: () => Atomics.compareExchange(cell, 0, 0, 2) === 0,
+    // not started: never start; running: stop before the next character
+    cancel: () => { if (Atomics.compareExchange(cell, 0, 0, 2) !== 0) Atomics.compareExchange(cell, 0, 1, 3); },
+  };
+}
+// After the build. -> forExport's { digests, digestMs, budgetMs }. A job the
+// worker has not started is taken back (it waited behind other jobs, or there
+// is no worker): the notes audit here exactly as before. One it started is
+// waited for (it ends within its budget and one character).
+async function finishBeside(h, { hangMs = NOTES_HANG_MS } = {}) {
+  const whole = { budgetMs: NOTES_BUDGET_MS };
+  if (!h || h.takeBack()) return whole;
+  let timer = null;
+  const hung = new Promise((res) => { timer = setTimeout(() => res(HUNG), hangMs); });
+  let got;
+  try { got = await Promise.race([h.p, hung]); } finally { clearTimeout(timer); }
+  if (got === HUNG) {
+    h.cancel();
+    console.warn('export notes: the audit beside the export did not answer in ' + Math.round(hangMs / 1000) + ' s; the notes name the characters they did not read');
+    return { budgetMs: -1 };
+  }
+  if (!got || got.here || got.cancelled || !got.digests) return whole;
+  return { digests: got.digests, digestMs: got.ms || 0, budgetMs: NOTES_BUDGET_MS };
+}
+const HUNG = Symbol('hung');
+
+// `digests` / `digestMs`: what auditDigests already worked out (beside the
+// export); a character it has (same id, made from the same folder and .def) is
+// not audited again. The rest are audited here, within `budgetMs` of this
+// thread's time, as before (a negative budget: none of them).
+function forExport({ kind, roster, charFixes, budgetMs = 20000, audit, compileCheck, digests, digestMs } = {}) {
+  roster = roster || {};
+  const real = realCharsOf(roster);
+  const chars = charsOf(roster);
 
   // what the export did, per character
   const fixes = {};
@@ -140,22 +259,26 @@ function forExport({ kind, roster, charFixes, budgetMs = 20000, audit, compileCh
   }
 
   // the audit's headline, within the budget
-  const run = audit || ((id) => require('./modlib.js').contentAudit(id, { dups: false }));
+  const run = audit || defaultAudit;
+  const have = digests || {};
+  const keyOf = Object.create(null);
+  for (const c of real) if (c.mountAs && !(c.mountAs in keyOf)) keyOf[c.mountAs] = sourceKey(c);
   const t0 = Date.now();
   const breaks = [];
   const skipped = [];
   let audited = 0, worth = 0, failed = 0;
   for (const c of chars) {
-    if (Date.now() - t0 > budgetMs) { skipped.push(c.id); continue; }
-    let r = null;
-    try { r = run(c.id); } catch (e) { failed++; continue; }
-    if (!r || !r.summary) { failed++; continue; }
-    audited++;
-    if (r.summary.worthALook) worth++;
-    if (r.summary.headline > 0) {
-      const b = breaksOf(r);
-      breaks.push(Object.assign({ id: c.id, def: r.def, headline: r.summary.headline }, b));
+    let d = Object.prototype.hasOwnProperty.call(have, c.id) && have[c.id] && have[c.id].key === keyOf[c.id] ? have[c.id] : null;
+    if (!d) {
+      if (Date.now() - t0 > budgetMs) { skipped.push(c.id); continue; }
+      let r = null;
+      try { r = run(c.id); } catch (e) { failed++; continue; }
+      d = digestOf(r);
     }
+    if (d.failed) { failed++; continue; }
+    audited++;
+    if (d.worth) worth++;
+    if (d.headline > 0) breaks.push(Object.assign({ id: c.id, def: d.def, headline: d.headline }, d.breaks));
   }
 
   return {
@@ -167,9 +290,9 @@ function forExport({ kind, roster, charFixes, budgetMs = 20000, audit, compileCh
     breaks,
     fixes,
     choices,
-    audit: { audited, of: chars.length, skipped, failed, worthALook: worth, ms: Date.now() - t0 },
+    audit: { audited, of: chars.length, skipped, failed, worthALook: worth, ms: (digestMs || 0) + Date.now() - t0 },
     compile: compileOf(compileCheck),
   };
 }
 
-module.exports = { forExport, breaksOf, compileOf, KINDS };
+module.exports = { NOTES_BUDGET_MS, NOTES_HANG_MS, forExport, auditDigests, startBeside, finishBeside, besideCharsOf, charsOf, digestOf, breaksOf, compileOf, KINDS };

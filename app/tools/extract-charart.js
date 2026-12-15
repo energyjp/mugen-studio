@@ -477,7 +477,10 @@ function main(outDir, quiet) {
   // No roster, no build: refuse BEFORE writing anything, rather than replace a
   // good manifest with an empty one (export.js reports the failure and ships
   // the site with the art it had).
-  const roster = JSON.parse(fs.readFileSync(layout.dir('roster.json'), 'utf8'));
+  // A roster saved with a byte-order mark reads like any other (vfslib's
+  // reader does the same): parsed as it was, it threw, and the export shipped
+  // the art it had from before.
+  const roster = JSON.parse(fs.readFileSync(layout.dir('roster.json'), 'utf8').replace(/^\uFEFF/, ''));
   // Every picture comes from the GIF composer, which needs tools/gif.js. A
   // copy without it would otherwise write a manifest with no win art at all
   // over the one the site has; refusing keeps the old art in place.

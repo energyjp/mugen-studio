@@ -10,16 +10,53 @@
 // most of the rebuilding is done by the time the download ends. A finished
 // download is kept in the browser's Cache Storage under its stamped address:
 // the next visit reads it from disk and fetches nothing.
+//
+// THE FAST REBUILDER. A lite export carries lite-unpack.wasm beside this file
+// when it rebuilt every chunk of that build to the script's bytes (pack.js
+// checks it at export time), and its manifest names that file's SHA-256
+// (liteFast). The page uses the module only when the bytes it fetched have
+// that hash - a lite-unpack.wasm left on a host by an earlier upload, or one a
+// cache kept, is never trusted - compiles it once and sends it to its workers,
+// which rebuild with it about twice as fast (unpack-wasm.js). Without it - an
+// older export, a build the check left it out of, a browser without
+// WebAssembly or crypto.subtle, a fetch that fails - the workers rebuild with
+// the script, as before. The workers start at once and get the module when it
+// arrives, so it never holds the game back.
 (function (root) {
   'use strict';
 
   const inWorker = typeof document === 'undefined' && typeof root.importScripts === 'function';
   if (inWorker) {
+    // keep: one instance for every chunk (a load: the pool closes when it ends);
+    // otherwise a new one per chunk (the Mod Studio page's reads: its pool
+    // stays open, and wasm memory never shrinks)
+    let wasmMod = null, wasmInst = null, wasmKeep = true, wasmWarned = false;
     root.onmessage = (e) => {
+      if (e.data && e.data.wasm !== undefined) { wasmMod = e.data.wasm; wasmKeep = e.data.keep !== false; wasmInst = null; return; }
       const { id, bytes, chunk } = e.data;
       try {
-        const out = root.LiteUnpack.unpackChunk(bytes, chunk);
-        root.postMessage({ id, out }, [out.buffer]);
+        let out = null;
+        if (wasmMod) {
+          try {
+            if (!wasmInst) wasmInst = new WebAssembly.Instance(wasmMod, {});
+            out = root.LiteWasm.run(wasmInst, bytes, chunk).slice();
+            root.LiteWasm.release(wasmInst);
+            if (!wasmKeep) wasmInst = null;
+          } catch (err) {
+            // A chunk the Rust found damaged is damaged: the load fails and the
+            // page drops a kept copy. The script is not asked again - on damaged
+            // data it can run forever or give wrong bytes without noticing.
+            if (err && err.damaged) throw err;
+            // Anything else (a trap): the script rebuilds this chunk, and the
+            // instance, maybe stopped halfway, is not used again.
+            out = null;
+            wasmInst = null;
+            if (!wasmWarned) { wasmWarned = true; console.warn('[lite] the fast rebuilder stopped on a chunk; the script rebuilds it:', (err && err.message) || err); }
+          }
+        }
+        const fast = !!out;
+        if (!out) out = root.LiteUnpack.unpackChunk(bytes, chunk);
+        root.postMessage({ id, out, fast }, [out.buffer]);
       } catch (err) {
         root.postMessage({ id, error: String((err && err.message) || err) });
       }
@@ -94,17 +131,72 @@
     };
   }
 
+  // ---- the fast rebuilder, compiled once per page ---------------------------
+  // `sha` is the manifest's liteFast. null when this build has none, or the
+  // browser cannot check or run it.
+  const wasmP = new Map();
+  const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+  function liteWasm(sha) {
+    if (!sha || !/^[0-9a-f]{64}$/.test(sha) || typeof WebAssembly !== 'object' || !SELF_URL || !root.LiteWasm) return Promise.resolve(null);
+    if (!(root.crypto && root.crypto.subtle)) {
+      console.info('[lite] this page cannot check the fast rebuilder (no crypto.subtle: not https?); the script rebuilds');
+      return Promise.resolve(null);
+    }
+    if (!wasmP.has(sha)) wasmP.set(sha, (async () => {
+      try {
+        // the hash in the address: a cache that kept another lite-unpack.wasm does not answer
+        const res = await fetch(new URL('lite-unpack.wasm?v=' + sha.slice(0, 16), SELF_URL).href);
+        if (!res.ok) return null;
+        const buf = await res.arrayBuffer();
+        if (hex(await root.crypto.subtle.digest('SHA-256', buf)) !== sha) {
+          console.warn('[lite] lite-unpack.wasm here is not the one this build was checked with (an older upload?); the script rebuilds. Upload the site again with all of its files.');
+          return null;
+        }
+        const mod = await WebAssembly.compile(buf);
+        return root.LiteWasm.usable(mod) ? mod : null;
+      } catch (e) {
+        console.warn('[lite] the fast rebuilder could not be loaded; the script rebuilds:', e && e.message);
+        return null;
+      }
+    })());
+    return wasmP.get(sha);
+  }
+  // The manifest beside a game.lite, for its liteFast ('' when it cannot be read).
+  async function fastOf(liteUrl) {
+    try {
+      const r = await fetch(new URL('manifest.json', new URL(liteUrl, location.href)).href, { cache: 'no-cache' });
+      return r.ok ? ((await r.json()).liteFast || '') : '';
+    } catch (e) { return ''; }
+  }
+
   // ---- the worker pool ----------------------------------------------------
-  function makePool(max) {
+  // `wasm` is liteWasm()'s promise: each worker gets the module when it is
+  // ready. keep = false: a new instance per chunk (a pool that stays open).
+  // pool.fastChunks / pool.chunks: how many chunks the fast rebuilder made.
+  // Jobs wait for the module up to WASM_WAIT_MS: from Cache Storage the chunks
+  // come faster than lite-unpack.wasm is fetched, hashed and compiled, and
+  // the script took most of them. A module that is slow or missing only
+  // delays the first chunks by that much.
+  const WASM_WAIT_MS = 1000;
+  function makePool(max, wasm, keep) {
     const want = Math.max(1, Math.min(max || MAX_WORKERS, (navigator.hardwareConcurrency || 4) - 1));
     const idle = [], all = [], waiting = [];
-    let inline = false;
+    let inline = false, gate = null;
     try {
       // No address to start a worker from (this text run without a <script
       // src>): a worker would 404, and the next job posted to it would never
       // answer.
       if (!SELF_URL) throw new Error('lite.js was not loaded from a file');
       for (let i = 0; i < want; i++) { const w = new Worker(SELF_URL); all.push(w); idle.push(w); }
+      if (wasm) {
+        const handed = wasm.then((m) => {
+          if (!m || !all.length) return;
+          for (const w of all) { try { w.postMessage({ wasm: m, keep: keep !== false }); } catch (e) { /* a browser that cannot send a module to a worker: the script rebuilds */ } }
+        }, () => {});
+        let timer;
+        gate = Promise.race([handed, new Promise((r) => { timer = setTimeout(r, WASM_WAIT_MS); })])
+          .then(() => { clearTimeout(timer); gate = null; });
+      }
     } catch (e) {
       inline = true;
       console.warn('[lite] no workers here, rebuilding on the page:', e && e.message);
@@ -118,15 +210,23 @@
       return new Promise((resolve, reject) => {
         const go = (w) => {
           const done = () => { const next = waiting.shift(); if (next) next(w); else idle.push(w); };
-          w.onmessage = (e) => { done(); if (e.data.error) reject(new Error(e.data.error)); else resolve(e.data.out); };
+          w.onmessage = (e) => {
+            done();
+            if (e.data.error) return reject(new Error(e.data.error));
+            pool.chunks++;
+            if (e.data.fast) pool.fastChunks++;
+            resolve(e.data.out);
+          };
           w.onerror = (e) => { done(); reject(new Error('rebuild worker failed: ' + (e.message || 'unknown error'))); };
           w.postMessage({ id: 0, bytes, chunk }, [bytes.buffer]);
         };
-        const w = idle.pop();
-        if (w) go(w); else waiting.push(go);
+        const start = () => { const w = idle.pop(); if (w) go(w); else waiting.push(go); };
+        // a held job runs outside this promise: a throw must still reject it
+        if (gate) gate.then(() => { try { start(); } catch (e) { reject(e); } }); else start();
       });
     }
-    return { run, close: () => { for (const w of all) w.terminate(); } };
+    const pool = { run, chunks: 0, fastChunks: 0, close: () => { for (const w of all) w.terminate(); } };
+    return pool;
   }
 
   // ---- lossy sound tracks: MP3 -> samples, by the browser's own decoder ----
@@ -153,8 +253,9 @@
     });
   }
 
-  async function loadOnce(url, onProgress, useCache) {
+  async function loadOnce(url, onProgress, useCache, fastSha) {
     const t0 = performance.now();
+    const wasm = liteWasm(fastSha);
     const { res, cached, abs, store } = await fetchLite(url, useCache);
     let received = 0, total = 0, finished = false;
     const report = () => {
@@ -163,7 +264,7 @@
       if (onProgress && total) onProgress(finished ? total : Math.min(received, total - 1), total);
     };
     const readExact = byteReader(res, (n) => { received += n; report(); });
-    const pool = makePool();
+    const pool = makePool(undefined, wasm);
     let ready = [];
     try {
       const head = await readExact(12);
@@ -237,9 +338,9 @@
       finished = true; report();
       console.log('[lite] ' + files.length + ' files rebuilt from ' + (header.bytes / 1048576).toFixed(1) + ' MB' +
         (cached ? ' (kept from last time, nothing downloaded)' : ' (downloaded)') +
-        ' in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s' +
+        ' in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s' + (pool.fastChunks ? (pool.fastChunks === pool.chunks ? ' with the fast rebuilder' : ' (the fast rebuilder made ' + pool.fastChunks + ' of ' + pool.chunks + ' chunks)') : '') +
         (sound.tracks ? '; ' + (sound.tracks - sound.failed) + ' of ' + sound.tracks + ' sound tracks decoded' : ''));
-      return { files, engine, cached, header, sound, seconds: (performance.now() - t0) / 1000 };
+      return { files, engine, cached, header, sound, fast: pool.chunks > 0 && pool.fastChunks === pool.chunks, fastChunks: pool.fastChunks, seconds: (performance.now() - t0) / 1000 };
     } catch (e) {
       for (const r of ready) r.go();        // let waiting sound tracks finish
       try { await res.body.cancel(); } catch (_) { /* already closed */ }
@@ -260,6 +361,9 @@
   const readers = new Map();
   async function openReader(url) {
     const abs = new URL(url, location.href).href;
+    // first: the manifest fetch runs while the kept copy and the header are read
+    // (the pool holds its first jobs until this settles, up to WASM_WAIT_MS)
+    const wasm = fastOf(url).then(liteWasm);
     let whole = null;
     const store = await openStore();
     if (store) {
@@ -299,7 +403,7 @@
     const chunk = (ci) => {
       let p = rebuilt.get(ci);
       if (p) { rebuilt.delete(ci); rebuilt.set(ci, p); return p; }
-      if (!pool) pool = makePool(READ_WORKERS);
+      if (!pool) pool = makePool(READ_WORKERS, wasm, false);
       p = range(chunkAt[ci], chunkAt[ci] + header.chunks[ci].len)
         // a view into the kept copy is copied: the worker takes the buffer
         .then((b) => pool.run(b.byteLength === b.buffer.byteLength ? b : b.slice(), header.chunks[ci]));
@@ -326,14 +430,16 @@
     return out.slice(w.off, w.off + w.size);
   };
 
-  root.ikemenLiteLoad = async function (url, onProgress) {
+  // opts.fast: the manifest's liteFast (vfs.js passes it)
+  root.ikemenLiteLoad = async function (url, onProgress, opts) {
+    const fastSha = (opts && opts.fast) || '';
     let r;
-    try { r = await loadOnce(url, onProgress, true); }
+    try { r = await loadOnce(url, onProgress, true, fastSha); }
     catch (e) {
       if (!e.liteFromCache) throw e;
       // The kept copy was bad (and is deleted now): fetch a fresh one, once.
       console.warn('[lite] the kept copy could not be used (' + e.message + '); downloading again');
-      r = await loadOnce(url, onProgress, false);
+      r = await loadOnce(url, onProgress, false, fastSha);
     }
     if (r.engine) {
       const engine = r.engine;
@@ -342,7 +448,7 @@
       // they do for a fetched ikemen.wasm.
       root.ikemenLiteEngine = () => Promise.resolve(new Response(engine, { headers: { 'Content-Type': 'application/wasm' } }));
     }
-    root.ikemenLiteInfo = { cached: r.cached, bytes: r.header.bytes, mode: r.header.mode || '', seconds: r.seconds, sound: r.sound };
+    root.ikemenLiteInfo = { cached: r.cached, bytes: r.header.bytes, mode: r.header.mode || '', seconds: r.seconds, sound: r.sound, fast: r.fast, fastChunks: r.fastChunks };
     return r;
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

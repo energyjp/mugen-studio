@@ -769,7 +769,8 @@
       // too, so a build packed again is never served from a kept copy.
       if (typeof globalThis.ikemenLiteLoad !== 'function') throw new Error('lite.js did not load; re-upload the site with all of its files');
       const liteUrl = manifestUrl.replace(/manifest\.json$/, data.lite) + '?v=' + encodeURIComponent((data.stamp || '') + '.' + (data.liteId || ''));
-      const lite = await globalThis.ikemenLiteLoad(liteUrl, onProgress);
+      // liteFast: the SHA-256 of the lite-unpack.wasm this build was checked with
+      const lite = await globalThis.ikemenLiteLoad(liteUrl, onProgress, { fast: data.liteFast || '' });
       for (const [vpath, bytes] of lite.files) {
         contents.set(vpath, bytes);
         packedIndex.set(vpath, bytes.length);
@@ -1140,16 +1141,31 @@
         if (!contents.get(effectiveMotif)) await fetchFile(effectiveMotif);
         wideMotif = motifShape(contents.get(effectiveMotif)).wide;
       }
-      const w = !light ? 1280 : (wideMotif ? 854 : 640);
+      // THE FIGHT'S SHAPE IS NOT THE PLAYER'S. Fight Aspect 0,0 (every imported
+      // build whose own config names none, buildimport.js fightShapeRule)
+      // gives a match the window's shape, and here each player picks a window:
+      // 854x480 is 427:240, 1280x720 is 16:9, and netplay refuses the pair. So
+      // with a widescreen pack both get 16:9, what 0,0 already is at 720p, and
+      // the lighter picture is 853 wide: a 16:9 fight in 854x480 leaves one
+      // black column at the right edge. A 4:3 pack keeps 0,0: its two sizes are
+      // two real shapes (640x480, 1280x720).
+      const lockShape = wideMotif && !!shippedFightAspect && Number(shippedFightAspect.w) === 0 && Number(shippedFightAspect.h) === 0;
+      const lightW = !wideMotif ? 640 : lockShape ? 853 : 854;
+      const w = !light ? 1280 : lightW;
       const h = !light ? 720 : 480;
       const cfg = contents.get('save/config.ini');
       if (cfg) {
         const text = new TextDecoder().decode(cfg);
         let patched = text.replace(/^(\s*GameWidth\s*=\s*)[0-9]+/mi, '$1' + w);
         patched = patched.replace(/^(\s*GameHeight\s*=\s*)[0-9]+/mi, '$1' + h);
+        if (lockShape) {
+          for (const [key, val] of [['FightAspectWidth', '16'], ['FightAspectHeight', '9']]) {
+            patched = patched.replace(new RegExp('^(\\s*' + key + '\\s*=\\s*)[^;\\r\\n]*?(\\s*;.*)?$', 'mi'), (m0, a, c) => a + val + (c || ''));
+          }
+        }
         if (patched !== text) contents.set('save/config.ini', new TextEncoder().encode(patched));
       }
-      globalThis.ikemenPicture = { light, width: w, height: h, wideMotif };
+      globalThis.ikemenPicture = { light, width: w, height: h, wideMotif, lightW };
       if (typeof globalThis.ikemenPictureDecided === 'function') globalThis.ikemenPictureDecided(globalThis.ikemenPicture);
     } catch (e) { /* leave the shipped size */ }
 

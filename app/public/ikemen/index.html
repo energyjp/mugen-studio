@@ -191,7 +191,8 @@
 <script>
 // ---------------------------------------------------------------------------
 // BUILD BRANDING - this is the block to edit (or let `node export.js` rewrite
-// it from roster.json's siteTitle / siteVersion / siteCredit fields).
+// it from roster.json's siteTitle / siteVersion / siteCredit fields; a
+// siteVersion of "studio" is written as the Studio's own version, v2.6).
 //
 // It exists so a build made with the Modding Kit ships under ITS OWN name.
 // Leave it as the neutral default and nobody's build claims to be anybody
@@ -609,7 +610,7 @@ window.IKEMEN_BRAND = {
   window.ikemenPictureDecided = function (p) {
     var light = box.querySelector('button[data-ar="4:3"]');
     if (!light || !p) return;
-    light.innerHTML = '480p ' + (p.wideMotif ? '854x480' : '640x480') + (ar === '4:3' ? ' ✓' : '');
+    light.innerHTML = '480p ' + p.lightW + 'x480' + (ar === '4:3' ? ' ✓' : '');
   };
   box.querySelectorAll('button').forEach(function (b) {
     b.onclick = function () {
@@ -859,12 +860,19 @@ window.IKEMEN_BRAND = {
     return n;
   }
 
+  // The picks on this page itself (netcode, picture, name plates). Counted too:
+  // a first visit that picks 480p before the engine has saved anything would
+  // otherwise read "none stored" with no Reset button, and that pick alone can
+  // keep two players from matching (webrtc.js, THE NO RESULT LOOP).
+  var PICKS = ['ikemen-netcode', 'ikemen-aspect', 'ikemen-plates'];
+  function countPicks() {
+    return PICKS.filter(function (k) { return localStorage.getItem(k) !== null; }).length;
+  }
+
   function wipe(alsoIdentity, done) {
     try {
       LISTS.forEach(function (k) { localStorage.removeItem(k); });
-      localStorage.removeItem('ikemen-netcode');
-      localStorage.removeItem('ikemen-aspect');
-      localStorage.removeItem('ikemen-plates');
+      PICKS.forEach(function (k) { localStorage.removeItem(k); });
       localStorage.removeItem('ikemen-build-rules');
       if (alsoIdentity) localStorage.removeItem('ikemen-identity');
       // Prefix sweeps last, and BACKWARDS: removeItem reindexes the store, so a
@@ -889,9 +897,12 @@ window.IKEMEN_BRAND = {
   }
 
   function render() {
-    var added = countAdded(), files = countEngineFiles() + countLiteSettings();
+    var added = countAdded(), files = countEngineFiles() + countLiteSettings() + countPicks();
     var ident = null;
     try { ident = JSON.parse(localStorage.getItem('ikemen-identity')); } catch (e) {}
+    // what Reset would take from a player who added or picked things in the
+    // browser Studio (webrtc.js lobbyVoidText warns them)
+    box.dataset.added = added || countLiteSettings() ? '1' : '';
     var bits = [];
     if (added) bits.push(added + ' added item' + (added === 1 ? '' : 's'));
     if (files) bits.push(files + ' saved setting' + (files === 1 ? '' : 's'));
@@ -939,6 +950,11 @@ window.IKEMEN_BRAND = {
     box.appendChild(tip);
   }
   try { render(); } catch (e) { /* never block boot over a diagnostic */ }
+  // On a first visit the engine saves its settings after this row is drawn:
+  // draw it again then, or it goes on saying "none stored" with no Reset.
+  window.addEventListener('ikemen-config-persisted', function () {
+    try { if (!box.querySelector('button')) render(); } catch (e) {}
+  });
 })();
 </script>
 <script>

@@ -1983,7 +1983,7 @@ function persistSweep(file) {
   let names;
   try { names = fs.readdirSync(dir); } catch (e) { return; }
   for (const n of names) {
-    const m = n.startsWith(base) && /^(\d+)\.tmp$/.exec(n.slice(base.length));
+    const m = n.startsWith(base) && /^(\d+)(?:-\d+)?\.tmp$/.exec(n.slice(base.length));
     if (!m || Number(m[1]) === process.pid || pidAlive(Number(m[1]))) continue;
     try { require('./lifebars.js').rmFile(path.join(dir, n)); } catch (e) { /* left for the next start */ }
   }
@@ -2051,7 +2051,9 @@ function persistSave(used) {
     }
   }
   if (same && next.size === PERSIST.onDisk.size) return;
-  const tmp = PERSIST.file + '.' + process.pid + '.tmp';
+  // (with the thread: studioindex.js's worker builds in this process too)
+  const tid = (() => { try { return require('worker_threads').threadId; } catch (e) { return 0; } })();
+  const tmp = PERSIST.file + '.' + process.pid + (tid ? '-' + tid : '') + '.tmp';
   try {
     fs.mkdirSync(path.dirname(PERSIST.file), { recursive: true });
     fs.writeFileSync(tmp, JSON.stringify({ format: PERSIST_FORMAT, version }) + '\n' + lines.join('\n') + '\n');

@@ -2394,6 +2394,10 @@ const H_COMMANDS = /^(missionary|doggy|doggystyle|cowgirl|press|matingpress|mang
 // must stay a hit: past it the oldest goes, and an in-order sweep larger
 // than the bound would miss every time.
 const HSCAN_MEMO = new Map();   // charDir|defName -> { deps, stamp, value, bytes }
+// The same scans kept across server starts (diskmemo.js: a bundle switch is a
+// new process; the scan was 2 s of opening a 216-character build). Kept packed, under the
+// same key and stamp (the files hScanDeps names), read only while it matches.
+const HSCAN_DISK = require('./diskmemo.js').store('hscan', { codeEntry: __filename });
 const HSCAN_MEMO_MAX_BYTES = 128 * 1024 * 1024;
 let hScanMemoBytes = 0;
 function hScanDeps(charDir, defName) {
@@ -2417,7 +2421,7 @@ function hScanDeps(charDir, defName) {
   return deps;
 }
 function filesStamp(files) {
-  return files.map((p) => { try { const s = fs.statSync(p); return s.size + '@' + s.mtimeMs; } catch (e) { return '-'; } }).join(';');
+  return files.map((p) => { try { const s = fs.statSync(p); return s.size + '@' + s.mtimeMs + '@' + s.ctimeMs; } catch (e) { return '-'; } }).join(';');
 }
 // airFrames as [[action, 'g,i|g,i|...'], ...] in its own order, and back. A
 // copy: the caller gets the scan itself and may write into its sets.
@@ -2452,6 +2456,13 @@ function hScan(charDir, defName) {
   const deps = hScanDeps(charDir, defName);   // null: the .def is there but did not read
   const report = { incomplete: !deps };
   const stamp = deps ? filesStamp(deps) : '';
+  const kept = deps ? HSCAN_DISK.get(key, stamp) : undefined;
+  if (kept && typeof kept === 'object' && Array.isArray(kept.airFrames)) {
+    if (hit) { HSCAN_MEMO.delete(key); hScanMemoBytes -= hit.bytes; }
+    const bytes = hScanBytes(kept, stamp);
+    if (bytes <= HSCAN_MEMO_MAX_BYTES) { HSCAN_MEMO.set(key, { deps, stamp, value: kept, bytes }); hScanMemoBytes += bytes; }
+    return hScanUnpack(kept);
+  }
   const value = hScanUncached(charDir, defName, { report });
   if (hit) { HSCAN_MEMO.delete(key); hScanMemoBytes -= hit.bytes; }
   if (report.incomplete) return value;
@@ -2460,6 +2471,7 @@ function hScan(charDir, defName) {
   if (bytes > HSCAN_MEMO_MAX_BYTES) return value;
   HSCAN_MEMO.set(key, { deps, stamp, value: packed, bytes });
   hScanMemoBytes += bytes;
+  HSCAN_DISK.put(key, stamp, packed);
   for (const [k, v] of HSCAN_MEMO) {
     if (hScanMemoBytes <= HSCAN_MEMO_MAX_BYTES) break;
     HSCAN_MEMO.delete(k); hScanMemoBytes -= v.bytes;
@@ -3997,6 +4009,62 @@ function netplayVerdict(sizeMB, h) {
 // tool, by Fighter Factory, by dropping a new copy in - misses the cache and is
 // re-read. Nothing is persisted: a restart re-derives once and is fast after.
 const DIAG_CACHE = new Map();
+// KEPT ACROSS STARTS TOO (diskmemo.js), under a stamp that sees every file the
+// diagnosis reads, which the stamp above does not: on the disk there is no
+// restart to re-derive what it misses. The diagnosis reads only inside the
+// character's folder and only files the .def names (the .sff, the state files,
+// the .act and .png palettes) or finds by name (the repairs' backups): so the
+// stamp above, the size and time of every file the .def's [Files] names - read
+// as the folder's own path and as the def's folder's - the names of every file
+// in the folder, and beside a named file outside it, the names starting with
+// that file's (its backups).
+const DIAG_DISK = require('./diskmemo.js').store('cards', { codeEntry: __filename });
+function diagDiskStamp(dir, defName, files) {   // files: an array that gets the files it stamps
+  let text;
+  try { text = fs.readFileSync(path.join(dir, defName), 'latin1'); } catch (e) { return null; }
+  const st = (p) => { try { const s = fs.statSync(p); return s.size + '@' + s.mtimeMs + '@' + s.ctimeMs; } catch (e) { return '-'; } };
+  const defDir = path.dirname(defName);
+  const parts = [defName];
+  const outside = new Set();
+  // every [Files] value, and a file key's value in any section (the readers -
+  // parseDefSections, paletteGapReport, defStateFiles - read them wherever they
+  // are), as the readers take it: quotes dropped, either slash; a BOM dropped
+  let inFiles = false;
+  for (const line of text.replace(/^(\u00ef\u00bb\u00bf|\ufeff)/, '').split(/\r?\n/)) {
+    const sec = /^\s*\[([^\]]*)\]/.exec(line);
+    if (sec) { inFiles = sec[1].trim().toLowerCase() === 'files'; continue; }
+    const m = /^[ \t]*([^=;\s][^=;]*?)[ \t]*=[ \t]*([^;\r\n]*)/.exec(line);
+    if (!m) continue;
+    if (!inFiles && !/^(sprite|anim|cmd|cns|st\d*|stcommon|sound|ai|pal\d+|movelist\d*)$/i.test(m[1].trim())) continue;
+    const rel = m[2].replace(/"/g, '').replace(/\\/g, '/').trim();
+    if (!rel) continue;
+    for (const abs of new Set([path.join(dir, rel), path.join(dir, defDir, rel)])) {
+      const is = st(abs);
+      parts.push(rel + '=' + is);
+      if (files && is !== '-') files.push(abs);
+      const r = path.relative(dir, abs);
+      if (r.startsWith('..') || path.isAbsolute(r)) outside.add(abs);
+    }
+  }
+  // the repairs' backups are found by name: the folder's names, and beside a
+  // named file outside it, the names that start with that file's name
+  let names;
+  try { names = fs.readdirSync(dir, { recursive: true }).map(String).sort(); } catch (e) { return null; }
+  parts.push(names.join('\0'));
+  for (const abs of [...outside].sort()) {
+    const base = path.basename(abs).toLowerCase();
+    let near = [];
+    try { near = fs.readdirSync(path.dirname(abs)).filter((n) => n.toLowerCase().startsWith(base)).sort(); } catch (e) { near = ['?']; }
+    parts.push(abs + ':' + near.join('\0'));
+  }
+  return parts.join('\n');
+}
+// Does every stamped file open? One held by another program (a virus scan, a
+// sync program) has its size and time but no bytes: a diagnosis made then is
+// shown, and never kept on the disk.
+const diagFilesOpen = (files) => files.every((f) => {
+  try { fs.closeSync(fs.openSync(f, 'r')); return true; } catch (e) { try { return !fs.statSync(f).isFile(); } catch (e2) { return false; } }
+});
 // Thrown to leave the diagnosis block early on a cache hit. A sentinel rather
 // than restructuring the block, so the expensive path stays exactly as it was.
 const DIAG_DONE = { cacheHit: true };
@@ -4007,6 +4075,7 @@ const DIAG_FIELDS = [
   'palApplierFixed', 'palApplier',
   'pngPalettes', 'hasPngPalBackup', 'palGaps', 'hasPalGapBackup',
 ];
+const DIAG_SET = new Set(DIAG_FIELDS);
 
 // ---- A REPAIR INVALIDATES THE CHARACTER IT REPAIRED ------------------------
 //
@@ -4737,47 +4806,130 @@ function revertDisplayName(folder, defName) {
 // hScan's memo is stamped by each character's files (HSCAN_MEMO), so nothing
 // is opened or closed here: a scan is served again only while the files it
 // read are unchanged, in this call, the next one, or the pair bench's.
-function studioInfo() {
-  return studioInfoScan();
+// opts.cardsOnly: THE CARDS FIRST (studio.html refreshInner). Everything but
+// what the web build's whole file index answers - the sizes (each card's
+// sizeMB, sharesWith and netplay, the header's and the lists' sizes), each
+// card's missingDeps, and the screenpacks (themes, themesUnusable) - which is
+// most of the call's time (216 characters: 1.5 s warm, 11 s cold). Those are left out,
+// sizeMB is null ("not known yet", never 0), and `indexPending` says so; the
+// page asks /api/studio-index for them (studioIndex, worked out beside the
+// server by studioindex.js) and lays them over. With no options the answer is
+// the whole one, as before.
+function studioInfo(opts) {
+  return studioInfoScan(opts);
 }
 
-function studioInfoScan() {
+// A card's size from buildSizes' answer, and the entry whose files it shares.
+function cardSize(c, roster, sizes) {
+  // Keyed by mountAs: that is the folder the packer mounts the character
+  // at (chars/<mountAs>/), which is what buildSizes measured.
+  // A second version of a character mounts nothing of its own - the folder
+  // is copied once under the first entry's name - so its own key is zero.
+  // Report the files it SHARES instead, the way two stages sharing one .sff
+  // each report it, and flag it so the card can say so rather than looking
+  // like a broken 0 MB.
+  let bytes = sizes.chars[String(c.mountAs || c.folder).toLowerCase()], sharesWith;
+  if (!bytes) {
+    const owner = roster.chars.find((o) => o.folder === c.folder && o.mountAs !== c.mountAs
+      && sizes.chars[String(o.mountAs || '').toLowerCase()]);
+    if (owner) {
+      bytes = sizes.chars[String(owner.mountAs).toLowerCase()];
+      sharesWith = owner.mountAs;
+    }
+  }
+  return { sizeMB: bytes ? +(bytes / 1e6).toFixed(1) : 0, sharesWith };
+}
+
+// WHAT THE CARDS LEAVE OUT, on its own (opts.cardsOnly above): the build's
+// file index and what it answers, read from the roster on the disk now. Run
+// in studioindex.js's worker, so the server answers sprites, cards and
+// everything else meanwhile. Each character is answered exactly as
+// studioInfoScan answers it (cardSize, scanMissingDeps against the same index),
+// keyed by folder, select and mountAs (two versions can share a .def); a character whose .def does not read has no
+// size and no missingDeps there either.
+// WHAT THE SCREENPACK LIST IS MADE FROM: every file under the bundle's
+// screenpack and mods folders (path, size and times - a pack's system.def,
+// and the files its boot check looks for), and which mods are switched on
+// (the roster's modsOff/modsOn: a mod laid out like the game can carry a
+// whole screenpack). The page keeps the last list over a refresh only while
+// this is the same (studio.html layIndex): a pack copied in, uploaded,
+// removed, switched on or off, or changed outside the program is never left
+// off, or on, for the seconds a new index takes. (Each bundle holds a few
+// hundred such files at most: 46-118 here.)
+function themesStamp(roster) {
+  const parts = [JSON.stringify([(roster && roster.modsOff) || null, (roster && roster.modsOn) || null])];
+  const walk = (root, dir) => {
+    let ents = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { parts.push(path.relative(root, dir) + ' (none)'); return; }
+    for (const e of ents) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) { walk(root, p); continue; }
+      let line = root + '|' + path.relative(root, p);
+      try { const s = fs.statSync(p); line += '|' + s.size + '@' + s.mtimeMs + '@' + s.ctimeMs; } catch (err) { /* gone since the listing */ }
+      parts.push(line);
+    }
+  };
+  walk(THEMES, THEMES);
+  walk(layout.dir('mods'), layout.dir('mods'));
+  return require('crypto').createHash('sha1').update(parts.sort().join('\n')).digest('hex');
+}
+
+function studioIndex() {
+  const roster = readRoster();
+  // (before the index: a change while it is built makes the next one differ)
+  const stamp = themesStamp(roster);
+  let vfs = null;
+  try { vfs = buildIndex(); } catch (e) { /* a label, never a blocker */ }
+  const haveFiles = vfs ? new Set([...vfs.index.keys()].map((s) => s.toLowerCase())) : undefined;
+  let sizes = { chars: {}, stages: {}, music: {}, total: 0, files: 0 };
+  try { sizes = buildSizes(vfs); } catch (e) { /* sizes are a label, never a blocker */ }
+  const chars = (roster.chars || []).map((c) => {
+    const e = { folder: c.folder, select: c.select, mountAs: c.mountAs, sizeMB: 0 };
+    try {
+      const dir = path.join(CACHE, c.folder);
+      const defName = c.select.split('/').slice(1).join('/');
+      fs.readFileSync(path.join(dir, defName), 'latin1');
+      const z = cardSize(c, roster, sizes);
+      e.sizeMB = z.sizeMB;
+      if (z.sharesWith !== undefined) e.sharesWith = z.sharesWith;
+      if (haveFiles) {
+        try { e.missingDeps = scanMissingDeps(c.folder, defName, haveFiles); } catch (err) { /* optional info */ }
+      }
+    } catch (err) { /* as the card: no size */ }
+    return e;
+  });
+  let themes = [];
+  const themesUnusable = [];
+  try { themes = listThemes(themesUnusable, vfs); } catch { /* as studioInfoScan */ }
+  return { sizes, chars, themes, themesUnusable, themesStamp: stamp };
+}
+
+function studioInfoScan(opts) {
+  const cardsOnly = !!(opts && opts.cardsOnly);
   const roster = healStageNames(readRoster());
   // ONE index for the whole call. buildSizes, listThemes and every character's
   // scanMissingDeps all want the same snapshot of what the build contains;
   // asking for it thirty times is what made this take three seconds.
   let vfs = null;
-  try { vfs = buildIndex(); } catch (e) { /* a label, never a blocker */ }
+  if (!cardsOnly) try { vfs = buildIndex(); } catch (e) { /* a label, never a blocker */ }
   const haveFiles = vfs ? new Set([...vfs.index.keys()].map((s) => s.toLowerCase())) : undefined;
   // One pass over the packer's index, shared by every card and the header
   // total. A per-character folder walk would answer a different question
   // (see buildSizes) and would also re-walk the tree 24 times.
   let sizes = { chars: {}, stages: {}, music: {}, total: 0, files: 0 };
-  try { sizes = buildSizes(vfs); } catch (e) { /* sizes are a label, never a blocker */ }
+  if (!cardsOnly) try { sizes = buildSizes(vfs); } catch (e) { /* sizes are a label, never a blocker */ }
   const chars = roster.chars.map(c => {
-    let displayName = c.mountAs, sizeMB = 0, h = { giver: false, receiver: false, modules: 0, commands: [] };
+    let displayName = c.mountAs, sizeMB = cardsOnly ? null : 0, h = { giver: false, receiver: false, modules: 0, commands: [] };
     try {
       const dir = path.join(CACHE, c.folder);
       const defName = c.select.split('/').slice(1).join('/');
       const kv = parseDefSections(fs.readFileSync(path.join(dir, defName), 'latin1'));
       displayName = reencodeName(kv['displayname'] || kv['name']) || c.mountAs;
-      // Keyed by mountAs: that is the folder the packer mounts the character
-      // at (chars/<mountAs>/), which is what buildSizes measured.
-      // A second version of a character mounts nothing of its own - the folder
-      // is copied once under the first entry's name - so its own key is zero.
-      // Report the files it SHARES instead, the way two stages sharing one .sff
-      // each report it, and flag it so the card can say so rather than looking
-      // like a broken 0 MB.
-      let bytes = sizes.chars[String(c.mountAs || c.folder).toLowerCase()];
-      if (!bytes) {
-        const owner = roster.chars.find((o) => o.folder === c.folder && o.mountAs !== c.mountAs
-          && sizes.chars[String(o.mountAs || '').toLowerCase()]);
-        if (owner) {
-          bytes = sizes.chars[String(owner.mountAs).toLowerCase()];
-          c.sharesWith = owner.mountAs;
-        }
+      if (!cardsOnly) {
+        const z = cardSize(c, roster, sizes);
+        if (z.sharesWith !== undefined) c.sharesWith = z.sharesWith;
+        sizeMB = z.sizeMB;
       }
-      sizeMB = bytes ? +(bytes / 1e6).toFixed(1) : 0;
       h = hScan(dir, defName);
       // Other .def files in the same folder, so the card can offer them.
       // Pass the def IN USE so each variant is described relative to it.
@@ -4793,9 +4945,23 @@ function studioInfoScan() {
         const stamp = diagStamp(dir, defName);
         const hit = DIAG_CACHE.get(c.mountAs || c.folder);
         if (hit && hit.stamp === stamp) {
-          for (const k of DIAG_FIELDS) if (hit.data[k] !== undefined) c[k] = hit.data[k];
+          // in the order the diagnosis set them, so a hit's answer is the same bytes
+          for (const k of Object.keys(hit.data)) if (DIAG_SET.has(k) && hit.data[k] !== undefined) c[k] = hit.data[k];
           throw DIAG_DONE;
         }
+        // stamped BEFORE the work: a file written during it is read again next time
+        const diskKey = dir + '|' + defName;
+        const named = [];
+        const diskFiles = diagDiskStamp(dir, defName, named);
+        const diskStamp = diskFiles === null ? null : stamp + '\n' + diskFiles;
+        const kept = diskStamp ? DIAG_DISK.get(diskKey, diskStamp) : undefined;
+        if (kept && typeof kept === 'object' && !Array.isArray(kept)) {
+          const data = {};
+          for (const k of Object.keys(kept)) if (DIAG_SET.has(k) && kept[k] !== undefined) c[k] = data[k] = kept[k];
+          DIAG_CACHE.set(c.mountAs || c.folder, { stamp, data });
+          throw DIAG_DONE;
+        }
+        const opened = diagFilesOpen(named);
         const sff = defSffPath(dir, defName);
         c.sffVer = sffVersion(sff);
         c.hasPaletteBackup = fs.existsSync(sff + '.orig');
@@ -4873,8 +5039,9 @@ function studioInfoScan() {
           c.palApplier = c.palApplierFixed ? null : inspectPalApplier(c.folder, defName);
         }
         const keep = {};
-        for (const k of DIAG_FIELDS) if (c[k] !== undefined) keep[k] = c[k];
+        for (const k of Object.keys(c)) if (DIAG_SET.has(k) && c[k] !== undefined) keep[k] = c[k];
         DIAG_CACHE.set(c.mountAs || c.folder, { stamp, data: keep });
+        if (diskStamp && opened && diagFilesOpen(named)) DIAG_DISK.put(diskKey, diskStamp, keep);
       } catch (e) {
         // DIAG_DONE is the cache hit unwinding out of the block, not a failure.
         if (e !== DIAG_DONE) { /* optional info */ }
@@ -4889,7 +5056,8 @@ function studioInfoScan() {
         try { c.missingDeps = scanMissingDeps(c.folder, defName, haveFiles); } catch (e) { /* optional info */ }
       }
     } catch { /* leave fallbacks */ }
-    const netplay = netplayVerdict(sizeMB, h);
+    // (a verdict from the size: none until the size is known)
+    const netplay = cardsOnly ? undefined : netplayVerdict(sizeMB, h);
     return { ...c, displayName, sizeMB, h, netplay };
   });
 
@@ -4945,8 +5113,8 @@ function studioInfoScan() {
   // the file it could not find, rather than vanishing.
   let themes = [];
   const themesUnusable = [];
-  try { themes = listThemes(themesUnusable, vfs); } catch { /* a broken layer shouldn't blank the page */ }
-  return { roster: { ...roster, chars }, music, themes, themesUnusable,
+  if (!cardsOnly) try { themes = listThemes(themesUnusable, vfs); } catch { /* a broken layer shouldn't blank the page */ }
+  const out = { roster: { ...roster, chars }, music, themes, themesUnusable,
     // The bundle's H-MUGEN module (hmodule.js): 'on' | 'off' | 'unasked' | 'notnow',
     // and the H characters a 'not now' was asked about.
     hModule: { state: require('./hmodule.js').moduleState(roster), seen: Array.isArray(roster.hModuleSeen) ? roster.hModuleSeen : [] },
@@ -4972,6 +5140,14 @@ function studioInfoScan() {
     // The startup logo: custom (a storyboard in Content/<bundle>/logo/) or the
     // screenpack's own. A desktop export never carries the web build's.
     logo: logoInfo() };
+  // The cards alone: the index's answers are left out, never sent empty (an
+  // empty `sizes` or theme list reads as "none"), and `indexPending` says so.
+  if (cardsOnly) {
+    delete out.themes; delete out.themesUnusable; delete out.sizes;
+    out.indexPending = true;
+    out.themesStamp = themesStamp(roster);
+  }
+  return out;
 }
 
 // WHAT /api/studio CAN SAY AT ONCE ABOUT A BUILD OPENED READ-ONLY.
@@ -7927,10 +8103,13 @@ function runSprite(ctx, s) {
   const key = s.group + ',' + s.index;
   if (ctx.sprites.has(key)) return ctx.sprites.get(key);
   const gif = gifLib();
-  let d = null, png = null;
-  try { png = spritePngFor(ctx.owner, s.group, s.index, ctx.pal); } catch (e) { png = null; }
-  if (png && gif) {
-    const ix = gif.decodeIndexedPng(png);
+  let d = null, got = null;
+  // the sprite route's sprite without its PNG (spriteDecodedFor): the same
+  // values decodeIndexedPng read back from it, at a fraction of the time
+  try { got = gif ? spriteDecodedFor(ctx.owner, s.group, s.index, ctx.pal) : null; } catch (e) { got = null; }
+  const png = got && got.png;
+  if (got && gif) {
+    const ix = got.indexed || gif.decodeIndexedPng(png);
     if (ix) {
       let alpha = ix.alpha;
       if (!alpha) { alpha = new Uint8Array(256).fill(255); if (ix.trns >= 0) alpha[ix.trns] = 0; }
@@ -9288,13 +9467,32 @@ function portraitStandIn(mountAs) {
   return face.spr ? { group: face.spr[0], index: face.spr[1], from: 'face.spr' } : null;
 }
 
+// A sprite as the sprite route serves it: a PNG (spritePngFor), or the same
+// sprite already read back as the composer reads a PNG (spriteDecodedFor: gif.js
+// decodeIndexedPng's shape, or { png } for an embedded PNG, which is decoded as
+// before). One body, so the two can never pick different colors.
 function spritePngFor(mountAs, group, index, palSlot, raw) {
+  return spriteFor(mountAs, group, index, palSlot, raw, false);
+}
+function spriteDecodedFor(mountAs, group, index, palSlot, raw) {
+  return spriteFor(mountAs, group, index, palSlot, raw, true);
+}
+// The indexed sprite as decodeIndexedPng would read the PNG of these encoder
+// arguments (gif.js indexedFromParts), made while the palette override is on.
+function decodedIndexed(x) {
+  return gifLib().indexedFromParts(x.px, x.w, x.h, x.pal, sffDecode.trnsBytesFor(x.alpha));
+}
+function spriteFor(mountAs, group, index, palSlot, raw, decoded) {
+  if (decoded && !gifLib()) return null;
   try {
     // A PORTRAIT FITTED TO THIS SCREENPACK is what the build ships, so it is
     // what every view of that sprite shows - the grid, the roster tile, the
     // properties panel. `raw` is the picker asking for the file's own art.
     const fitted = raw ? null : fittedPortrait(mountAs, group, index);
-    if (fitted) return sffDecode.encodeIndexedPng(fitted.px, fitted.w, fitted.h, fitted.pal);
+    if (fitted) {
+      return decoded ? { indexed: decodedIndexed({ px: fitted.px, w: fitted.w, h: fitted.h, pal: fitted.pal }) }
+        : sffDecode.encodeIndexedPng(fitted.px, fitted.w, fitted.h, fitted.pal);
+    }
     // THROUGH THE CACHE. This used to re-read and re-parse the whole .sff on
     // every single sprite request - which the animation viewer makes sixty
     // times a second, against files that run to fifty megabytes (kula_xiii is
@@ -9364,7 +9562,10 @@ function spritePngFor(mountAs, group, index, palSlot, raw) {
       }
     }
     try {
-      return sffDecode.spritePng(sff, group, index);
+      if (!decoded) return sffDecode.spritePng(sff, group, index);
+      const parts = sffDecode.spriteParts(sff, group, index);
+      if (!parts) return null;
+      return parts.indexed ? { indexed: decodedIndexed(parts.indexed) } : { png: parts.png };
     } finally {
       // EVERY field, because the sff is now a shared cache entry rather than a
       // fresh parse. Left set, one v1 preview would silently repaint every
@@ -12053,7 +12254,7 @@ module.exports = {
   resolveCI, themeFileFor, motifDir, scanMissingDepsIn, encodeDefValue, patchDisplayNameText,
   soundAudit, soundAuditIn, soundCallsIn, contentAudit, netplayVerdict, sndKeySet, parseSoundRef,
   sndEntries, wavInfo, charSoundsIn, charSounds, charSoundBlobIn, charSoundBlob,
-  spritePngFor, portraitStandIn, motifSelectInfo, motifSpritePng,
+  spritePngFor, spriteDecodedFor, portraitStandIn, motifSelectInfo, motifSpritePng,
   characterLibrary, setBuildOrder, setCharProps,
   portraitState, applyPortraitFix, revertPortraitFix,
   customPaletteState, spriteIndexedFor, paletteBase64, saveCustomPalette, importCustomPalette, removeCustomPalette,
@@ -12067,7 +12268,7 @@ module.exports = {
   convertPngPalettes, revertPngPalettes, pngPaletteRefs,
   fillPaletteGaps, revertPaletteGaps, paletteGapReport,
   checkCharFiles, checkAllChars, engineDataDirs, engineProvidedIn,
-  addMusic, removeMusic, studioInfo, studioInfoLight, bufferToTemp, buildSizes,
+  addMusic, removeMusic, studioInfo, studioIndex, studioInfoLight, bufferToTemp, buildSizes,
   setMaxMatches, charAnim, charScale, cellPortraits, charAbout,
   charPalettes, paletteBytes, previewPalette, charActions, charBodyAction, bestPortrait, bestPortraitFor,
   // Exported so the palette rule can be audited across a roster from a
@@ -12158,3 +12359,4 @@ module.exports.isArchive = isArchive;
 module.exports.charSffPath = charSffPath;
 // For textransform.js: a stage's round variants, whose models are part of it.
 module.exports.roundDefNames = roundDefNames;
+module.exports.diagDiskStamp = diagDiskStamp;   // tools/test-diskmemo.js

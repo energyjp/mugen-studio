@@ -4361,9 +4361,77 @@ function showSettingsNotes(notes) {
   try { localStorage.setItem('ikemen-studio:settings-note', stamp); } catch (e) { /* said once for this page */ }
 }
 
+// THE CARDS FIRST. /api/studio?cards=1 answers everything but what the web
+// build's whole file index says - every size, each card's "missing N files",
+// the screenpack list (`indexPending`) - and those come from /api/studio-index,
+// worked out beside the server, and are laid over the page when they land
+// (askIndex). A refresh after the first carries the last sizes over until the
+// new ones land, so a repair or a rename never blanks them; the screenpack list
+// only while its folders are unchanged (themesStamp), and never a card's
+// missing files (just added, they must not still read as missing). A build
+// opened read-only answers /api/studio as before (`pending`).
+let STUDIO_GEN = 0;          // the refresh whose index answer is wanted
+let INDEX_LAST = null;       // the last index answer laid over
+function layIndex(s, idx, carry) {
+  if (!s || !s.roster || !idx) return;
+  const by = new Map((idx.chars || []).map((c) => [(c.folder || '') + '|' + (c.select || '') + '|' + (c.mountAs || ''), c]));
+  for (const c of s.roster.chars || []) {
+    const x = by.get((c.folder || '') + '|' + (c.select || '') + '|' + (c.mountAs || ''));
+    if (!x) continue;
+    c.sizeMB = x.sizeMB;
+    if (x.sharesWith !== undefined) c.sharesWith = x.sharesWith; else delete c.sharesWith;
+    if (carry) continue;
+    if (x.missingDeps !== undefined) c.missingDeps = x.missingDeps; else delete c.missingDeps;
+  }
+  s.sizes = idx.sizes;
+  if (carry && idx.themesStamp !== s.themesStamp) return;
+  s.themes = idx.themes;
+  s.themesUnusable = idx.themesUnusable;
+}
+// Laid over only while nothing is being typed in the page the redraw rebuilds
+// and no music preview plays: the redraw would take an uncommitted value or an
+// open rename box with it, and stop the preview. (The roster filter is drawn
+// again with its text and its focus, so it holds nothing back; nor does a
+// preview that ended, was paused or would not load, or a rename box left open
+// and unfocused.)
+function pageBusy() {
+  const a = document.activeElement;
+  if (a && a.id !== 'rosterFilter' && a.closest && a.closest('#main')
+    && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && /^(text|search|number|)$/i.test(a.getAttribute('type') || '')))) return true;
+  const au = previewNow && previewNow.audio;
+  return !!(au && !au.paused && !au.ended && !au.error && au.networkState !== 3);
+}
+function askIndex(gen, tries = 0) {
+  api('/api/studio-index').then((idx) => {
+    if (gen !== STUDIO_GEN || !idx) return;
+    const lay = () => {
+      if (gen !== STUDIO_GEN || !state) return;
+      if (pageBusy()) { setTimeout(lay, 500); return; }
+      INDEX_LAST = idx;
+      layIndex(state, idx);
+      // A new state object: Settings > Engine redraws its screenpack switches
+      // when the state it drew them from is not this one (themeSwitchesStale).
+      state = Object.assign({}, state, { indexPending: false });
+      render();
+      if (currentTab() === 'settings') ON_SHOW.settings();
+    };
+    lay();
+  }).catch((e) => {
+    if (gen !== STUDIO_GEN) return;
+    // asked again twice (a server restarting, a passing error), then said
+    if (tries < 2) { setTimeout(() => askIndex(gen, tries + 1), tries ? 6000 : 2000); return; }
+    toast(t('Reading the build for sizes did not finish ({error}).', { error: e.message }), 'warn');
+  });
+}
+
 async function refreshInner() {
   LBMIX = null;
-  state = await api('/api/studio');
+  const gen = ++STUDIO_GEN;
+  state = await api('/api/studio?cards=1');
+  if (state && state.indexPending && gen === STUDIO_GEN) {
+    if (INDEX_LAST) layIndex(state, INDEX_LAST, true);
+    askIndex(gen);
+  }
   showSettingsNotes(state && state.settingsNotes);
   // Motif geometry travels with the roster: switching screenpack changes the
   // grid's shape, so a stale MI would draw the wrong number of cells.
@@ -5899,6 +5967,11 @@ function layoutCharacters() {
   const keepGrid = grid.scrollTop;
   const rowsBefore = list && list.querySelector('.rows');
   const keepList = rowsBefore ? rowsBefore.scrollTop : 0;
+  // The roster filter's focus and caret, read BEFORE the list is emptied: the
+  // field goes with it, and a draw while typing (the sizes landing, askIndex)
+  // took it from under the keys. (The check below the list's rebuild read it
+  // after, so it never saw the focus.)
+  const filterAt = (() => { const a = document.activeElement; return a && a.id === 'rosterFilter' ? [a.selectionStart, a.selectionEnd] : null; })();
   grid.textContent = '';
   if (list) list.textContent = '';
 
@@ -6040,7 +6113,8 @@ function layoutCharacters() {
     });
     for (const k of kids) rows.append(k);
     list.textContent = '';
-    const hadFocus = document.activeElement && document.activeElement.id === 'rosterFilter';
+    const hadFocus = !!filterAt;
+    const caret = filterAt;
     const inp = el('input', { id: 'rosterFilter', placeholder: 'filter', spellcheck: 'false',
       title: 'Filter the roster by name or file. / focuses this, Esc clears it.' });
     inp.value = ROSTER_FILTER;
@@ -6053,7 +6127,7 @@ function layoutCharacters() {
       el('span', { class: 'lbl', text: 'Roster', title: 'A to Z' }),
       inp,
       el('span', { class: 'k', id: 'rosterCount', text: String(kids.length) })), rows);
-    if (hadFocus) inp.focus();
+    if (hadFocus) { inp.focus(); try { inp.setSelectionRange(caret[0], caret[1]); } catch (e) { /* the end, as focus leaves it */ } }
   }
 
   const cnt = $('#gridCount');
@@ -7851,7 +7925,7 @@ function render() {
   const bc = (id, v) => { const e = $(id); if (e) e.textContent = String(v); };
   bc('#stageBarCount', r.stages.length);
   bc('#musicBarCount', (state.music || []).length);
-  bc('#themeBarCount', (state.themes || []).length);
+  bc('#themeBarCount', state.themes ? state.themes.length : '…');
   // The Theme band reads "4 screenpacks" / "1 screenpack" (booklet-theme.css).
   { const w = $('#themeBarWord'); if (w) w.textContent = (state.themes || []).length === 1 ? 'screenpack' : 'screenpacks'; }
   renderSelectGrid();
@@ -8338,8 +8412,8 @@ function render() {
       cur ? el('div', { class: 'meta', translate: 'no', text: cur.path })
         // A build opened read-only names the screenpack it found in its own
         // data/ (bundles.openExternal), and lists it once every character is read.
-        : el('div', { class: 'meta', text: !READ_ONLY ? t('{path} (missing - will fall back)', { path: current })
-          : state.pending ? t('{path} (reading the build…)', { path: current }) : t('{path} (the build’s own screenpack)', { path: current }) })));
+        : el('div', { class: 'meta', text: !READ_ONLY && !(state.indexPending && !state.themes) ? t('{path} (missing - will fall back)', { path: current })
+          : state.pending || state.indexPending ? t('{path} (reading the build…)', { path: current }) : t('{path} (the build’s own screenpack)', { path: current }) })));
     // A compatibility fix the export makes on its own (motifcompat.js), said
     // once here so it is never a surprise.
     if (cur && cur.memberFaces) {
@@ -10099,7 +10173,9 @@ function exportStatusText(s) {
       return t('Lite build: compressing ({done} of {total} jobs done)', n);
     case 'write': return t('Lite build: writing game.lite');
     case 'check': return t('Lite build: checking every file ({done} of {total} chunks)', n);
+    case 'check-fast': return t('Lite build: checking the fast rebuilder ({done} of {total} chunks)', n);
     case 'swap': return t('Lite build: putting game.lite in place');
+    case 'compile': return t('Checking that every character loads in the web engine');
     default: return t('Writing the website');
   }
 }
@@ -10246,6 +10322,9 @@ async function runExport(dest) {
           { before: (L.before / 1e6).toFixed(1), after: (L.after / 1e6).toFixed(1) }));
         if (L.sounds === 'lossy') notes.push(t('Character sounds are MP3 in this build; sprites are exact'));
         else warnNotes.push(t('Character sounds were kept lossless ({why}). Set an MP3 encoder in Options for a smaller build', { why: L.soundsWhy || t('no MP3 encoder') }));
+        // the fast rebuilder left out because it rebuilt a chunk differently from
+        // the script: the site still works (slower), and the port has a bug to fix
+        if (L.fast && L.fast.mismatch) warnNotes.push(t('The fast rebuilder was left out of this build: it did not rebuild every chunk the same. The site works and unpacks a bit slower. Please report this ({why})', { why: L.fast.why }));
       }
       card('web', result, { isPublic, notes, warnNotes });
       buildSizeGen++; refreshBuildSize();

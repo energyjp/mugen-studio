@@ -14,7 +14,7 @@
 //     the verdict is its own state, per engine. leftOutRoster() below makes the
 //     build's copy of the roster, in memory, and only the build reads it.
 //   - Per engine, because the compilers differ: the website, its lite build and
-//     Test in Browser run the web engine (the fork, 28ff6c7b, which reads
+//     Test in Browser run the web engine (the fork, d502a333, which reads
 //     "! =" like MUGEN); the Desktop export ships upstream's 07c692fb zip, an
 //     older and stricter compiler. Two checkers, each the engine's own Compile
 //     built from exactly that compiler (tools/build-compile-checkers.js).

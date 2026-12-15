@@ -119,6 +119,82 @@ function remember(key, stamp, out) {
   }
 }
 // A copy per caller: the entries are handed out again on the next call.
+// The same answers kept across server starts (diskmemo.js: a bundle switch is a
+// new process, and this memo was the biggest share of opening a 216-character build, 4.5 s).
+// Same key, same stamp; read only while the stamp still matches.
+const DISK = require('./diskmemo.js').store('hitprio', { codeEntry: __filename });
+// On the disk a file's answer is its changed lines, not its whole text (that build's
+// texts were 47 MB; its changes are a few lines a file): [line, removed, added
+// lines] against the file as repairFor read it, with that file's hash. Read
+// back only from a file with the same hash, so the edits are never put on other
+// lines (the stamp's size, time and change time say the files are the same;
+// this says it of the bytes the edits are made against), and a file that will
+// not read is a miss. An answer whose edits do not rebuild its
+// text exactly keeps the text.
+function lineEdits(a, b) {
+  const A = a.split('\n'), B = b.split('\n'), out = [];
+  let i = 0, j = 0;
+  const W = 64;
+  while (i < A.length || j < B.length) {
+    if (i < A.length && j < B.length && A[i] === B[j]) { i++; j++; continue; }
+    // the nearest place both go on the same for two lines (or the ends)
+    let best = null;
+    for (let d = 1; d <= 2 * W && !best; d++) {
+      for (let di = 0; di <= d; di++) {
+        const dj = d - di, x = i + di, y = j + dj;
+        if (x > A.length || y > B.length) continue;
+        const endA = x === A.length, endB = y === B.length;
+        if ((endA && endB) || (!endA && !endB && A[x] === B[y] && (x + 1 === A.length ? y + 1 === B.length : (y + 1 < B.length && A[x + 1] === B[y + 1])))) { best = [di, dj]; break; }
+      }
+    }
+    if (!best) best = [A.length - i, B.length - j];
+    out.push([i, best[0], B.slice(j, j + best[1])]);
+    i += best[0]; j += best[1];
+  }
+  return out;
+}
+function applyEdits(a, edits) {
+  const A = a.split('\n'), out = [];
+  let i = 0;
+  for (const [at, del, add] of edits) {
+    if (!Number.isInteger(at) || !Number.isInteger(del) || at < i || at + del > A.length || !Array.isArray(add)) return null;
+    for (; i < at; i++) out.push(A[i]);
+    for (const l of add) { if (typeof l !== 'string') return null; out.push(l); }
+    i += del;
+  }
+  for (; i < A.length; i++) out.push(A[i]);
+  return out.join('\n');
+}
+const hashOf = (buf) => require('crypto').createHash('sha1').update(buf).digest('hex');
+function diskPack(out, originals) {
+  return out.map((h) => {
+    const orig = originals.get(h.abs);
+    const { text, ...rest } = h;
+    if (typeof orig === 'string') {
+      const edits = lineEdits(orig, text);
+      // `of`: the original's own hash, so a file whose size and time stayed but
+      // whose bytes did not is a miss, never the old edits on new lines
+      if (applyEdits(orig, edits) === text) return Object.assign(rest, { of: hashOf(Buffer.from(orig, 'latin1')), edits });
+    }
+    return h;
+  });
+}
+function diskUnpack(packed) {
+  if (!Array.isArray(packed)) return null;
+  const out = [];
+  for (const h of packed) {
+    if (!h || typeof h !== 'object' || typeof h.abs !== 'string') return null;
+    if (typeof h.text === 'string') { out.push(h); continue; }
+    let buf;
+    try { buf = fs.readFileSync(h.abs); } catch (e) { return null; }
+    if (typeof h.of !== 'string' || hashOf(buf) !== h.of) return null;
+    const text = applyEdits(buf.toString('latin1'), h.edits || []);
+    if (text === null) return null;
+    const { edits, of, ...rest } = h;
+    out.push(Object.assign(rest, { text }));
+  }
+  return out;
+}
 const copyOut = (out) => out.map((h) => ({ abs: h.abs, rel: h.rel, text: h.text, count: h.count, latches: h.latches, commas: h.commas, junk: h.junk, compares: h.compares }));
 
 // What a character's shipped copy needs: [{ abs, rel, text, count, latches,
@@ -146,13 +222,17 @@ function repairFor(charDir, defName, opts) {
     if (files.some((o) => o.abs === f.abs)) continue;
     let st;
     try { st = fs.statSync(f.abs); } catch (e) { continue; }
-    files.push({ abs: f.abs, rel, st: st.size + '@' + st.mtimeMs });
+    // ctimeMs too: a rewrite that puts the size and time back (an archive's fixed
+    // times) still moves the change time, and the answer is kept across starts
+    files.push({ abs: f.abs, rel, st: st.size + '@' + st.mtimeMs + '@' + st.ctimeMs });
   }
   // A caller's own resolver is not part of the key: such a call is not kept.
   const key = (opts && opts.resolve) ? null : charDir + '|' + defName;
-  const stamp = defSt.size + '@' + defSt.mtimeMs + '|' + files.map((o) => o.abs + '|' + o.st).join(';');
+  const stamp = defSt.size + '@' + defSt.mtimeMs + '@' + defSt.ctimeMs + '|' + files.map((o) => o.abs + '|' + o.st).join(';');
   const hit = key && MEMO.get(key);
   if (hit && hit.stamp === stamp) return copyOut(hit.out);
+  const kept = key ? diskUnpack(DISK.get(key, stamp)) : null;
+  if (kept) { remember(key, stamp, kept); return copyOut(kept); }
   // Read once; the impossible commands any of them define (a .cmd's
   // [Command] blocks) decide what ailatch looks for.
   const ailatch = require('./ailatch.js');
@@ -176,8 +256,8 @@ function repairFor(charDir, defName, opts) {
     if (h.count || a.count || k.count || j.count || q.count) out.push({ abs: o.abs, rel: o.rel.split(path.sep).join('/'), text: q.text, count: h.count, latches: a.count, commas: k.count, junk: j.count, compares: q.count });
   }
   // a file that would not read is tried again next time, as before
-  if (key && complete) remember(key, stamp, out);
+  if (key && complete) { remember(key, stamp, out); DISK.put(key, stamp, diskPack(out, new Map(own.map((o) => [o.abs, o.text])))); }
   return copyOut(out);
 }
 
-module.exports = { repairFor, patchText, ikemenAuthored };
+module.exports = { repairFor, patchText, ikemenAuthored, _test: { lineEdits, applyEdits } };

@@ -2199,6 +2199,7 @@
     '#lobbybar .lb-log { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 10px; background: var(--lob-chat-bg); line-height: 15px; }',
     '#lobbybar .lb-log div { overflow-wrap: anywhere; white-space: pre-wrap; }',
     '#lobbybar .lb-log .lb-sys { color: var(--lob-faint); }',
+    '#lobbybar .lb-log .lb-tip { color: var(--lob-warn); border: 2px solid var(--lob-warn); padding: 4px 6px; margin: 4px 0; }',
     '#lobbybar .lb-log .lb-cn { color: var(--lob-accent); font-weight: bold; }',
     '#lobbybar .lb-say { flex: none; display: flex; gap: 0; border-top: 2px solid var(--lob-rule); }',
     '#lobbybar .lb-say input { margin: 0; border: 0; flex: 1; }',
@@ -2365,6 +2366,8 @@
     lobbyTabShow(ui.folded);
     if (ui.folded) lobbyTabArm();
     lobbyFit();
+    // hidden, the log could not follow its newest line
+    if (!ui.folded) ui.log.scrollTop = ui.log.scrollHeight;
     lbFocusGame();
   }
   function lobbyUiDrop() {
@@ -2657,6 +2660,51 @@
         : n('id') + ' could not connect ' + s.n + ' times in a row: spectating only';
       default: return '';
     }
+  }
+
+  // THE NO RESULT LOOP. Two engines whose settings do not fit refuse each other
+  // right after they connect (netplay.go validateStrictCompatibility), both
+  // report no result, and the lobby pairs them again at once: about five times
+  // a second on one PC, a few seconds each over the internet. The build check
+  // cannot see it: it covers the game's files and what was added in this
+  // browser, not its saved settings.
+  // The case that brought this here was one player's saved 480p pick against
+  // the other's 720p on a build whose Fight Aspect is 0,0 (vfs.js lockShape
+  // gives both one shape now, except on a 4:3 pack). Reset clears what a
+  // browser has saved, so after LOBBY_VOID_RUN of them in a row within
+  // LOBBY_VOID_MS the chat says so. One line, moved back to the bottom while
+  // the loop goes on, or the loop's own lines would push it off the screen.
+  // Only matches THIS page's engine refused count (lobbyRefused): a player who
+  // presses Esc at the character select ends a match with the same "No result",
+  // just as fast, and nothing is wrong with anyone's data then.
+  const LOBBY_VOID_RUN = 3, LOBBY_VOID_MS = 30 * 1000;
+  // the engine's own line (netplay_js.go platformNetFail -> olog). The words in
+  // front come from the screenpack; what differs is always written like this.
+  function lobbyRefused(msg) {
+    const c = lobby && lobby.cur;
+    if (c && c.kind === 'play' && /^engine: [\s\S]*\(local=[\s\S]* remote=[\s\S]*\)\s*$/.test(String(msg))) lobby.refused = c.match;
+  }
+  function lobbyVoidTip(m) {
+    if (m.k === 'result' || m.k === 'draw') { lobby.voids = []; return; }
+    if (m.k !== 'void' || m.match !== lobby.refused) return;
+    const now = Date.now();
+    lobby.voids = (lobby.voids || []).filter((t) => now - t < LOBBY_VOID_MS).concat(now);
+    if (lobby.voids.length < LOBBY_VOID_RUN) return;
+    const ui = lobby.ui;
+    if (!ui) return;
+    for (const d of [...ui.log.childNodes]) if (d.className === 'lb-tip') d.remove();
+    lobbyLog(lobbyVoidText(), 'lb-tip');
+  }
+  // The way to the Reset button (index.html, the Browser data row): behind the
+  // Menu on a Game only page, behind the info button once the strip has folded.
+  //
+  function lobbyVoidText() {
+    const strip = document.getElementById('chrome'), row = document.getElementById('storage');
+    const way = globalThis.ikemenGameOnly ? 'open the Menu (top left) and hit Reset'
+      : strip && !strip.classList.contains('folded') ? 'hit Reset' : 'click \u2630 info (top left) and hit Reset';
+    return 'Matches keep ending with no result? Someone here has old browser data. Fix: ' + way
+      + ' on the Browser data line, then join again. Not sure who it is? Everyone do it, then make a new lobby.'
+      + (row && row.dataset.added ? ' Reset also removes what you added here, so save it with Send my build on the Studio page first and import it after.' : '');
   }
 
   // ---- the list of open lobbies (BROWSE in the lobby panel) ----
@@ -3053,6 +3101,7 @@
     if (m.t === 'sys') {
       const t = lobbySysLine(m);
       if (t) lobbyLog(t, 'lb-sys');
+      lobbyVoidTip(m);
       if (m.k === 'kick' && Number.isInteger(m.id)) (lobby.kickedIds || (lobby.kickedIds = new Set())).add(m.id);
       if (m.k === 'drop') lobbyDropNote(m);
       return;
@@ -3729,6 +3778,7 @@
     // progress is visible without opening the browser console).
     olog(msg) {
       netLog(msg);
+      lobbyRefused(msg);
     },
     close() {
       try { if (dc) dc.close(); } catch {}
